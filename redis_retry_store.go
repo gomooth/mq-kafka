@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/gomooth/pkg/framework/xcode"
+	"github.com/gomooth/framework/xcode"
 	"github.com/gomooth/mq-kafka/internal"
 	"github.com/gomooth/xerror"
 	"github.com/redis/go-redis/v9"

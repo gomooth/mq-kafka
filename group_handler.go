@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/IBM/sarama"
-	"github.com/gomooth/pkg/framework/retry"
+	"github.com/gomooth/framework/retry"
 	"github.com/gomooth/mq/logutil"
 	"github.com/gomooth/mq/metrics"
 	"github.com/gomooth/mq/types"

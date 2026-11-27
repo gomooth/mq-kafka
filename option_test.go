@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/IBM/sarama"
-	"github.com/gomooth/pkg/framework/retry"
+	"github.com/gomooth/framework/retry"
 	"github.com/gomooth/mq/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
