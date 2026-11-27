@@ -7,16 +7,22 @@ import (
 	"github.com/gomooth/mq/types"
 )
 
-// NewProducer 创建生产者实例
-func NewProducer(brokers []string, opts ...ProducerOption) types.IProducer {
-	cfg := producerConfig{
+// ProducerConfig kafka 生产者装配参数。
+type ProducerConfig struct {
+	Addrs []string
+}
+
+// NewProducer 创建生产者实例（空 Addrs 时 engine 启动报错——此处保构造宽松以兼容
+// sarama mock 测试形态；装配侧守门由模板 mqhelper 的 engine 显式必填承担）。
+func NewProducer(cfg ProducerConfig, opts ...ProducerOption) types.IProducer {
+	pc := producerConfig{
 		timeout: 5 * time.Second,
 	}
 	for _, opt := range opts {
-		opt(&cfg)
+		opt(&pc)
 	}
 
-	engine := newProducerEngine(brokers, &cfg)
+	engine := newProducerEngine(cfg.Addrs, &pc)
 	return &producerImpl{engine: engine}
 }
 

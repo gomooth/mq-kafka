@@ -22,7 +22,7 @@ import (
 // ==================== Producer 测试 ====================
 
 func TestNewProducer_DefaultConfig(t *testing.T) {
-	p := NewProducer([]string{"localhost:9092"})
+	p := NewProducer(ProducerConfig{Addrs: []string{"localhost:9092"}})
 	require.NotNil(t, p)
 
 	// Verify IProducer interface
@@ -31,7 +31,7 @@ func TestNewProducer_DefaultConfig(t *testing.T) {
 
 func TestNewProducer_WithOptions(t *testing.T) {
 	logger := newTestSlogLogger()
-	p := NewProducer([]string{"localhost:9092"},
+	p := NewProducer(ProducerConfig{Addrs: []string{"localhost:9092"}},
 		WithProducerTimeout(10*time.Second),
 		WithProducerLogger(logger),
 	)
@@ -39,7 +39,7 @@ func TestNewProducer_WithOptions(t *testing.T) {
 }
 
 func TestProducerImpl_StartShutdownCycle(t *testing.T) {
-	p := NewProducer([]string{"localhost:9092"})
+	p := NewProducer(ProducerConfig{Addrs: []string{"localhost:9092"}})
 
 	// Start will fail (no broker), but should not panic
 	err := p.Start(context.Background())
@@ -51,7 +51,7 @@ func TestProducerImpl_StartShutdownCycle(t *testing.T) {
 }
 
 func TestProducerImpl_ProduceNotConnected(t *testing.T) {
-	p := NewProducer([]string{"localhost:9092"})
+	p := NewProducer(ProducerConfig{Addrs: []string{"localhost:9092"}})
 
 	// Produce without Start should fail
 	err := p.Produce(context.Background(), "test", []byte("hello"))
@@ -62,7 +62,7 @@ func TestProducerImpl_ProduceNotConnected(t *testing.T) {
 }
 
 func TestProducerImpl_ProduceBatchEmptyMessages(t *testing.T) {
-	p := NewProducer([]string{"localhost:9092"})
+	p := NewProducer(ProducerConfig{Addrs: []string{"localhost:9092"}})
 	err := p.ProduceBatch(context.Background(), "test", nil)
 	assert.Error(t, err)
 }

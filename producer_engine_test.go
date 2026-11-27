@@ -214,7 +214,7 @@ func TestProducerEngine_TriggerReconnect(t *testing.T) {
 }
 
 func TestNewProducer(t *testing.T) {
-	p := NewProducer([]string{"localhost:9092"})
+	p := NewProducer(ProducerConfig{Addrs: []string{"localhost:9092"}})
 	if p == nil {
 		t.Fatal("expected non-nil producer")
 	}
@@ -224,7 +224,7 @@ func TestNewProducer(t *testing.T) {
 }
 
 func TestNewProducer_WithTimeout(t *testing.T) {
-	p := NewProducer([]string{"localhost:9092"}, WithProducerTimeout(10*time.Second))
+	p := NewProducer(ProducerConfig{Addrs: []string{"localhost:9092"}}, WithProducerTimeout(10*time.Second))
 	if p == nil {
 		t.Fatal("expected non-nil producer")
 	}
