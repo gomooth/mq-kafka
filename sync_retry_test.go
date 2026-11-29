@@ -10,10 +10,15 @@ import (
 
 	"github.com/IBM/sarama"
 	"github.com/gomooth/framework/retry"
+	"github.com/gomooth/framework/telemetry"
 	"github.com/gomooth/mq/logutil"
 	"github.com/gomooth/mq/metrics"
 	"github.com/gomooth/mq/types"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/attribute"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
 
 type mockConsumerGroupSession struct {
@@ -84,7 +89,7 @@ func TestSyncRetry_Exhausted(t *testing.T) {
 	session := newMockSession()
 	msg := &sarama.ConsumerMessage{Topic: "test", Partition: 0, Offset: 1, Value: []byte("hello")}
 	strategy.OnMessage(context.Background(), session, msg)
-	// 重试耗尽且无 DeadLetterHandler，应标记消息（exhaustedHandled）
+	// 重试耗尽且无 DeadLetterHandler，内核返回 true -> MarkMessage
 	if len(session.marks) != 1 {
 		t.Errorf("expected 1 marked message after exhausted, got %d", len(session.marks))
 	}
@@ -205,7 +210,7 @@ func TestSyncRetry_ExhaustedWithDeadLetter(t *testing.T) {
 	msg := &sarama.ConsumerMessage{Topic: "test", Partition: 0, Offset: 1, Value: []byte("hello")}
 	strategy.OnMessage(context.Background(), session, msg)
 	assert.True(t, dl.called.Load())
-	// Dead letter handler succeeded -> exhaustedHandled -> MarkMessage
+	// Dead letter handler succeeded -> kernel returns true -> MarkMessage
 	assert.Len(t, session.marks, 1)
 }
 
@@ -224,7 +229,7 @@ func TestSyncRetry_ExhaustedWithDeadLetterFail(t *testing.T) {
 	session := newMockSession()
 	msg := &sarama.ConsumerMessage{Topic: "test", Partition: 0, Offset: 1, Value: []byte("hello")}
 	strategy.OnMessage(context.Background(), session, msg)
-	// Dead letter handler failed -> exhaustedFailed -> no MarkMessage
+	// Dead letter handler failed -> kernel returns false -> no MarkMessage
 	assert.Len(t, session.marks, 0)
 }
 
@@ -247,7 +252,7 @@ func TestSyncRetry_ExhaustedWithFailedHandler(t *testing.T) {
 	msg := &sarama.ConsumerMessage{Topic: "test", Partition: 0, Offset: 1, Value: []byte("hello")}
 	strategy.OnMessage(context.Background(), session, msg)
 	assert.True(t, fhCalled)
-	// Failed handler called -> exhaustedHandled -> MarkMessage
+	// Failed handler called -> kernel returns true -> MarkMessage
 	assert.Len(t, session.marks, 1)
 }
 
@@ -272,58 +277,114 @@ func TestSyncRetry_ExhaustedWithLogger(t *testing.T) {
 	assert.Contains(t, buf.String(), "message consume failed")
 }
 
-// ==================== handleExhausted 单独测试 ====================
+// TestSyncRetry_DeadLetterFailedNotCommitted 耗尽决策回归门：
+// 死信处理器失败 -> 内核返回 false -> 不提交 offset；死信成功 -> 提交 offset。
+func TestSyncRetry_DeadLetterFailedNotCommitted(t *testing.T) {
+	newStrategy := func(dl types.DeadLetterHandler) *syncRetryStrategy {
+		handler := types.FuncHandler(func(ctx context.Context, msg types.Message) error {
+			return errors.New("always fail")
+		})
+		strategy := newSyncRetryStrategy("test-group", handler, 1,
+			&retry.ExponentialDelay{Base: time.Millisecond, Max: time.Second},
+			0, nil, nil,
+		)
+		strategy.SetDeadLetterHandler(dl)
+		return strategy
+	}
+	msg := &sarama.ConsumerMessage{Topic: "test", Partition: 0, Offset: 7, Value: []byte("hello")}
 
-func TestHandleExhausted_WithDeadLetter_Success(t *testing.T) {
-	dl := &testDeadLetterHandler{}
-	result := handleExhausted(context.Background(), "g", "topic", []byte("msg"), errors.New("err"),
-		dl, nil, nil, nil)
-	assert.Equal(t, exhaustedHandled, result)
-	assert.True(t, dl.called.Load())
-}
-
-func TestHandleExhausted_WithDeadLetter_Fail(t *testing.T) {
-	dl := &failingDeadLetterHandler{}
-	var buf bytes.Buffer
-	logger := logutil.NewSlogLogger(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelError})))
-
-	result := handleExhausted(context.Background(), "g", "topic", []byte("msg"), errors.New("err"),
-		dl, nil, logger, nil)
-	assert.Equal(t, exhaustedFailed, result)
-}
-
-func TestHandleExhausted_WithFailedHandler(t *testing.T) {
-	fhCalled := false
-	fh := types.FailedHandlerFunc(func(ctx context.Context, msg types.Message, err error) {
-		fhCalled = true
+	t.Run("dead letter failed, offset not committed", func(t *testing.T) {
+		session := newMockSession()
+		newStrategy(&failingDeadLetterHandler{}).OnMessage(context.Background(), session, msg)
+		assert.Empty(t, session.marks, "死信处理失败时不应提交 offset")
 	})
-	result := handleExhausted(context.Background(), "g", "topic", []byte("msg"), errors.New("err"),
-		nil, fh, nil, nil)
-	assert.Equal(t, exhaustedHandled, result)
-	assert.True(t, fhCalled)
+
+	t.Run("dead letter succeeded, offset committed", func(t *testing.T) {
+		session := newMockSession()
+		newStrategy(&testDeadLetterHandler{}).OnMessage(context.Background(), session, msg)
+		assert.Len(t, session.marks, 1, "死信处理成功时应提交 offset")
+		assert.Equal(t, msg, session.marks[0])
+	})
 }
 
-func TestHandleExhausted_WithDefaultFailedHandler(t *testing.T) {
-	var buf bytes.Buffer
-	logger := logutil.NewSlogLogger(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelError})))
+// TestSyncRetry_ExhaustedMetrics 耗尽指标经内核埋点且不重复计数：
+// messages{outcome=error} 恒计一次；dead_letters 仅在存在死信处理器时计。
+func TestSyncRetry_ExhaustedMetrics(t *testing.T) {
+	runExhausted := func(t *testing.T, dl types.DeadLetterHandler) *sdkmetric.ManualReader {
+		t.Helper()
+		reader := sdkmetric.NewManualReader()
+		telemetry.SetProvider(telemetry.NewProvider(telemetry.WithMeterProvider(
+			sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)),
+		)))
+		t.Cleanup(func() { telemetry.SetProvider(nil) })
 
-	fh := DefaultFailedHandlerFunc(logger)
-	result := handleExhausted(context.Background(), "g", "topic", []byte("msg"), errors.New("err"),
-		nil, fh, logger, nil)
-	assert.Equal(t, exhaustedHandled, result)
-	assert.Contains(t, buf.String(), "message consume failed")
+		handler := types.FuncHandler(func(ctx context.Context, msg types.Message) error {
+			return errors.New("always fail")
+		})
+		strategy := newSyncRetryStrategy("test-group", handler, 1,
+			&retry.ExponentialDelay{Base: time.Millisecond, Max: time.Second},
+			0, nil, metrics.NewConsumerMetrics("kafka", "test-group"),
+		)
+		if dl != nil {
+			strategy.SetDeadLetterHandler(dl)
+		}
+		strategy.OnMessage(context.Background(), newMockSession(),
+			&sarama.ConsumerMessage{Topic: "orders", Partition: 0, Offset: 1, Value: []byte("hello")})
+		return reader
+	}
+
+	t.Run("with dead letter handler", func(t *testing.T) {
+		reader := runExhausted(t, &testDeadLetterHandler{})
+
+		var rm metricdata.ResourceMetrics
+		require.NoError(t, reader.Collect(context.Background(), &rm))
+		assert.Equal(t, int64(1), metricSum(t, rm, "kafka.consumer.messages",
+			map[string]string{"topic": "orders", "group": "test-group", "outcome": "error"}))
+		assert.Equal(t, int64(1), metricSum(t, rm, "kafka.consumer.dead_letters",
+			map[string]string{"topic": "orders", "group": "test-group"}))
+		assert.Equal(t, int64(1), metricSum(t, rm, "kafka.consumer.retries",
+			map[string]string{"topic": "orders", "group": "test-group"}))
+	})
+
+	t.Run("without dead letter handler", func(t *testing.T) {
+		reader := runExhausted(t, nil)
+
+		var rm metricdata.ResourceMetrics
+		require.NoError(t, reader.Collect(context.Background(), &rm))
+		assert.Equal(t, int64(1), metricSum(t, rm, "kafka.consumer.messages",
+			map[string]string{"topic": "orders", "group": "test-group", "outcome": "error"}))
+		assert.Equal(t, int64(0), metricSum(t, rm, "kafka.consumer.dead_letters",
+			map[string]string{"topic": "orders", "group": "test-group"}), "无死信处理器时不应计 dead_letters")
+		assert.Equal(t, int64(1), metricSum(t, rm, "kafka.consumer.retries",
+			map[string]string{"topic": "orders", "group": "test-group"}))
+	})
 }
 
-func TestHandleExhausted_WithMetrics(t *testing.T) {
-	m := metrics.NewConsumerMetrics("kafka")
-	result := handleExhausted(context.Background(), "g", "topic", []byte("msg"), errors.New("err"),
-		nil, nil, nil, m)
-	assert.Equal(t, exhaustedHandled, result)
-	// Metrics OnDeadLetter should have been called
-}
-
-func TestHandleExhausted_NoDeadLetterNoFailedHandlerNoLogger(t *testing.T) {
-	result := handleExhausted(context.Background(), "g", "topic", []byte("msg"), errors.New("err"),
-		nil, nil, nil, nil)
-	assert.Equal(t, exhaustedHandled, result)
+// metricSum 按指标名与期望属性子集取 Int64 Sum 数据点值；不存在视为 0。
+func metricSum(t *testing.T, rm metricdata.ResourceMetrics, name string, want map[string]string) int64 {
+	t.Helper()
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name != name {
+				continue
+			}
+			sum, ok := m.Data.(metricdata.Sum[int64])
+			if !ok {
+				t.Fatalf("%s 应为 Int64 Sum，实际 %T", name, m.Data)
+			}
+			for _, dp := range sum.DataPoints {
+				matched := true
+				for k, v := range want {
+					if got, ok := dp.Attributes.Value(attribute.Key(k)); !ok || got.AsString() != v {
+						matched = false
+						break
+					}
+				}
+				if matched {
+					return dp.Value
+				}
+			}
+		}
+	}
+	return 0
 }

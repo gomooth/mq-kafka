@@ -8,6 +8,7 @@ import (
 	"github.com/gomooth/framework/retry"
 	"github.com/gomooth/mq/logutil"
 	"github.com/gomooth/mq/metrics"
+	mqretry "github.com/gomooth/mq/retry"
 	"github.com/gomooth/mq/types"
 )
 
@@ -18,14 +19,6 @@ type retryStrategy interface {
 	ClearSession()
 	OnShutdown(ctx context.Context)
 }
-
-// exhaustedResult handleExhausted 的返回类型
-type exhaustedResult int
-
-const (
-	exhaustedHandled exhaustedResult = iota // 已成功处理（可安全提交 offset）
-	exhaustedFailed                         // 处理失败（不应提交 offset）
-)
 
 // syncRetryStrategy 同步阻塞重试策略
 type syncRetryStrategy struct {
@@ -103,7 +96,7 @@ func (s *syncRetryStrategy) OnMessage(ctx context.Context, session sarama.Consum
 		if err == nil {
 			session.MarkMessage(msg, "")
 			if s.metrics != nil {
-				s.metrics.OnConsume()
+				s.metrics.OnSuccess(msg.Topic)
 			}
 			return
 		}
@@ -112,7 +105,7 @@ func (s *syncRetryStrategy) OnMessage(ctx context.Context, session sarama.Consum
 
 		if attempt < s.maxRetry {
 			if s.metrics != nil {
-				s.metrics.OnRetry()
+				s.metrics.OnRetry(msg.Topic)
 			}
 			delay := s.backoff.Delay(uint(attempt))
 			select {
@@ -123,48 +116,19 @@ func (s *syncRetryStrategy) OnMessage(ctx context.Context, session sarama.Consum
 		}
 	}
 
-	// 重试耗尽
-	result := handleExhausted(ctx, s.consumerGroup, msg.Topic, msg.Value, lastErr,
-		s.deadLetter, s.failedHandler, s.logger, s.metrics)
-	if result == exhaustedHandled {
-		session.MarkMessage(msg, "")
+	// 重试耗尽：决策段委托共享内核（内核计 OnError/OnDeadLetter，本身不记日志）
+	kafkaMsg := types.NewKafkaMessage(s.consumerGroup, msg.Topic, msg.Value)
+	handled, dlErr := mqretry.HandleExhausted(ctx, s.metrics, s.deadLetter, s.failedHandler, kafkaMsg, lastErr)
+	if !handled {
+		if s.logger != nil {
+			s.logger.Error("dead letter handler failed, offset not committed",
+				"topic", msg.Topic, "offset", msg.Offset, "error", dlErr)
+		}
+		return
 	}
+	session.MarkMessage(msg, "")
 }
 
 func (s *syncRetryStrategy) SetSession(sarama.ConsumerGroupSession) {}
 func (s *syncRetryStrategy) ClearSession()                          {}
 func (s *syncRetryStrategy) OnShutdown(_ context.Context)           {}
-
-// handleExhausted 处理重试耗尽的消息（公共逻辑，各策略共享）
-func handleExhausted(
-	ctx context.Context,
-	consumerGroup, topic string,
-	message []byte,
-	lastErr error,
-	deadLetter types.DeadLetterHandler,
-	failedHandler types.FailedHandlerFunc,
-	logger logutil.Logger,
-	metrics *metrics.ConsumerMetrics,
-) exhaustedResult {
-	if metrics != nil {
-		metrics.OnDeadLetter()
-	}
-
-	if deadLetter != nil {
-		kafkaMsg := types.NewKafkaMessage(consumerGroup, topic, message)
-		if dlErr := deadLetter.OnDeadLetter(ctx, kafkaMsg, lastErr); dlErr != nil {
-			if logger != nil {
-				logger.Error("dead letter handler failed, offset not committed",
-					"topic", topic, "error", dlErr)
-			}
-			return exhaustedFailed
-		}
-		return exhaustedHandled
-	}
-
-	if failedHandler != nil {
-		kafkaMsg := types.NewKafkaMessage(consumerGroup, topic, message)
-		failedHandler(ctx, kafkaMsg, lastErr)
-	}
-	return exhaustedHandled
-}

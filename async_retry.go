@@ -11,6 +11,7 @@ import (
 	"github.com/gomooth/framework/retry"
 	"github.com/gomooth/mq/logutil"
 	"github.com/gomooth/mq/metrics"
+	mqretry "github.com/gomooth/mq/retry"
 	"github.com/gomooth/mq/types"
 )
 
@@ -195,18 +196,22 @@ func (e *asyncRetryEngine) OnMessage(ctx context.Context, session sarama.Consume
 	if err == nil {
 		e.strategy.OnSuccess(ctx, session, &RetryItem{Topic: msg.Topic, Partition: msg.Partition, Offset: msg.Offset})
 		if e.metrics != nil {
-			e.metrics.OnConsume()
+			e.metrics.OnSuccess(msg.Topic)
 		}
 		return
 	}
 
 	// maxRetry == 0 表示不重试
 	if e.maxRetry == 0 {
-		result := handleExhausted(ctx, e.consumerGroup, msg.Topic, msg.Value, err,
-			e.deadLetter, e.failedHandler, e.logger, e.metrics)
-		if result == exhaustedHandled {
-			e.strategy.OnExhausted(ctx, session, &RetryItem{Topic: msg.Topic, Partition: msg.Partition, Offset: msg.Offset})
+		handled, dlErr := mqretry.HandleExhausted(ctx, e.metrics, e.deadLetter, e.failedHandler, kafkaMsg, err)
+		if !handled {
+			if e.logger != nil {
+				e.logger.Error("dead letter handler failed, offset not committed",
+					"topic", msg.Topic, "offset", msg.Offset, "error", dlErr)
+			}
+			return
 		}
+		e.strategy.OnExhausted(ctx, session, &RetryItem{Topic: msg.Topic, Partition: msg.Partition, Offset: msg.Offset})
 		return
 	}
 
@@ -214,7 +219,7 @@ func (e *asyncRetryEngine) OnMessage(ctx context.Context, session sarama.Consume
 	e.strategy.OnEnqueue(msg)
 
 	if e.metrics != nil {
-		e.metrics.OnRetry()
+		e.metrics.OnRetry(msg.Topic)
 	}
 
 	// 放入 RetryStore
@@ -239,11 +244,15 @@ func (e *asyncRetryEngine) OnMessage(ctx context.Context, session sarama.Consume
 				"topic", msg.Topic, "offset", msg.Offset, "error", storeErr)
 		}
 		// Schedule 失败意味着 pending 未被标记（或已满），无需 RemovePending
-		result := handleExhausted(ctx, e.consumerGroup, msg.Topic, msg.Value, err,
-			e.deadLetter, e.failedHandler, e.logger, e.metrics)
-		if result == exhaustedHandled {
-			e.strategy.OnScheduleFailed(ctx, session, &RetryItem{Topic: msg.Topic, Partition: msg.Partition, Offset: msg.Offset})
+		handled, dlErr := mqretry.HandleExhausted(ctx, e.metrics, e.deadLetter, e.failedHandler, kafkaMsg, err)
+		if !handled {
+			if e.logger != nil {
+				e.logger.Error("dead letter handler failed, offset not committed",
+					"topic", msg.Topic, "offset", msg.Offset, "error", dlErr)
+			}
+			return
 		}
+		e.strategy.OnScheduleFailed(ctx, session, &RetryItem{Topic: msg.Topic, Partition: msg.Partition, Offset: msg.Offset})
 		return
 	}
 
@@ -278,14 +287,14 @@ func (e *asyncRetryEngine) processRetry(ctx context.Context, item *RetryItem) {
 		// 重试成功
 		e.strategy.OnSuccess(ctx, e.getSession(), item)
 		if e.metrics != nil {
-			e.metrics.OnConsume()
+			e.metrics.OnSuccess(item.Topic)
 		}
 		return
 	}
 
 	if item.Attempt < e.maxRetry {
 		if e.metrics != nil {
-			e.metrics.OnRetry()
+			e.metrics.OnRetry(item.Topic)
 		}
 		newItem := &RetryItem{
 			Topic:         item.Topic,
@@ -307,12 +316,16 @@ func (e *asyncRetryEngine) processRetry(ctx context.Context, item *RetryItem) {
 		return
 	}
 
-	// 重试耗尽
-	result := handleExhausted(ctx, e.consumerGroup, item.Topic, item.Value, err,
-		e.deadLetter, e.failedHandler, e.logger, e.metrics)
-	if result == exhaustedHandled {
-		e.strategy.OnExhausted(ctx, e.getSession(), item)
+	// 重试耗尽：决策段委托共享内核（内核计 OnError/OnDeadLetter，本身不记日志）
+	handled, dlErr := mqretry.HandleExhausted(ctx, e.metrics, e.deadLetter, e.failedHandler, kafkaMsg, err)
+	if !handled {
+		if e.logger != nil {
+			e.logger.Error("dead letter handler failed, offset not committed",
+				"topic", item.Topic, "offset", item.Offset, "error", dlErr)
+		}
+		return
 	}
+	e.strategy.OnExhausted(ctx, e.getSession(), item)
 }
 
 // recoverPending 启动时从 Redis 恢复待重试项

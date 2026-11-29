@@ -10,10 +10,10 @@ import (
 	"github.com/IBM/sarama"
 	"github.com/gomooth/framework/retry"
 	"github.com/gomooth/framework/xcode"
+	"github.com/gomooth/mq-kafka/internal"
 	"github.com/gomooth/mq/engine"
 	"github.com/gomooth/mq/metrics"
 	"github.com/gomooth/mq/types"
-	"github.com/gomooth/mq-kafka/internal"
 	"github.com/gomooth/xerror"
 )
 
@@ -58,12 +58,9 @@ func newConsumerEngine(brokers []string, cfg *consumerConfig) *consumerEngine {
 		saramaConfig = internal.BuildConsumerConfig(timeout)
 	}
 
-	m := metrics.NewConsumerMetrics("kafka")
-
 	eng := &consumerEngine{
 		Base: engine.Base{
 			Logger:       logger,
-			Metrics:      m,
 			PanicHandler: cfg.panicHandler,
 		},
 		brokers: brokers,
@@ -143,6 +140,9 @@ func (e *consumerEngine) createRegistration(group string, handler types.IHandler
 		deadLetter = dl
 	}
 
+	// per-registration（per-group）指标实例：kafka 是唯一带 group 维度的引擎，group 构造期固定
+	m := metrics.NewConsumerMetrics("kafka", group)
+
 	gh := newGroupHandler(group, &groupHandlerConf{
 		Logger:                   e.Logger,
 		Handler:                  handler,
@@ -153,7 +153,7 @@ func (e *consumerEngine) createRegistration(group string, handler types.IHandler
 		RetryMode:                e.config.retryMode,
 		RetryWorkers:             e.config.retryWorkers,
 		RetryStore:               e.config.retryStore,
-		Metrics:                  e.Metrics,
+		Metrics:                  m,
 		HandlerTimeout:           e.config.handlerTimeout,
 		SyncRetryMaxTotalTimeout: e.config.syncRetryMaxTotalTimeout,
 	})

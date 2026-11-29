@@ -450,7 +450,7 @@ func TestAsyncRetry_processRetry_Exhausted_DeadLetterFail(t *testing.T) {
 	engine.processRetry(context.Background(), item)
 
 	time.Sleep(50 * time.Millisecond)
-	// Dead letter handler failed -> exhaustedFailed -> offset not committed
+	// Dead letter handler failed -> kernel returns false -> offset not committed
 
 	engine.ClearSession()
 }
