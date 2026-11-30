@@ -9,10 +9,14 @@ import (
 
 	"github.com/IBM/sarama"
 	"github.com/IBM/sarama/mocks"
+	"github.com/gomooth/framework/telemetry"
+	"github.com/gomooth/mq-kafka/internal"
 	"github.com/gomooth/mq/engine"
 	"github.com/gomooth/mq/metrics"
 	"github.com/gomooth/mq/types"
-	"github.com/gomooth/mq-kafka/internal"
+	"go.opentelemetry.io/otel/attribute"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
 
 func TestProducerEngine_ProduceSuccess(t *testing.T) {
@@ -418,5 +422,110 @@ func TestProducerEngine_TriggerReconnectNonBlocking(t *testing.T) {
 		// OK - did not block
 	case <-time.After(2 * time.Second):
 		t.Fatal("triggerReconnect blocked")
+	}
+}
+
+// --- producer 指标 topic 维度（维度化契约）---
+
+func newProducerReader(t *testing.T) *sdkmetric.ManualReader {
+	t.Helper()
+	reader := sdkmetric.NewManualReader()
+	telemetry.SetProvider(telemetry.NewProvider(telemetry.WithMeterProvider(
+		sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)),
+	)))
+	t.Cleanup(func() { telemetry.SetProvider(nil) })
+	return reader
+}
+
+// sumValue 取指定指标名+topic 的累计值（producer 仅 topic 一维）。
+func sumValue(t *testing.T, rm metricdata.ResourceMetrics, name, topic string) int64 {
+	t.Helper()
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name != name {
+				continue
+			}
+			sum, ok := m.Data.(metricdata.Sum[int64])
+			if !ok {
+				t.Fatalf("%s 应为 Int64 Sum，实际 %T", name, m.Data)
+			}
+			for _, dp := range sum.DataPoints {
+				if v, ok := dp.Attributes.Value(attribute.Key("topic")); ok && v.AsString() == topic {
+					return dp.Value
+				}
+			}
+		}
+	}
+	t.Fatalf("未收集到 %s{topic=%s}", name, topic)
+	return 0
+}
+
+func newMetricsProducerEngine(t *testing.T) *producerEngine {
+	t.Helper()
+	cfg := internal.BuildProducerConfig(5 * time.Second)
+	mockProducer := mocks.NewSyncProducer(t, cfg)
+	t.Cleanup(func() { _ = mockProducer.Close() })
+
+	eng := &producerEngine{
+		brokers: []string{"localhost:9092"},
+		config:  cfg,
+	}
+	eng.Base = engine.Base{
+		Metrics: metrics.NewProducerMetrics("kafka"),
+	}
+	eng.mu.Lock()
+	eng.inner = mockProducer
+	eng.State.Store(engine.Running)
+	eng.mu.Unlock()
+	return eng
+}
+
+// 混批：同一批量内多条不同 topic，指标按各自 topic 分裂计数。
+func TestProducerEngine_MixedTopicMetrics(t *testing.T) {
+	reader := newProducerReader(t)
+	eng := newMetricsProducerEngine(t)
+
+	mockProducer := eng.inner.(*mocks.SyncProducer)
+	mockProducer.ExpectSendMessageAndSucceed()
+	mockProducer.ExpectSendMessageAndSucceed()
+
+	err := eng.send(context.Background(), []*sarama.ProducerMessage{
+		{Topic: "orders", Value: sarama.StringEncoder("a")},
+		{Topic: "payments", Value: sarama.StringEncoder("b")},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(context.Background(), &rm); err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	if got := sumValue(t, rm, "kafka.producer.messages", "orders"); got != 1 {
+		t.Errorf("orders 计数 = %d, want 1", got)
+	}
+	if got := sumValue(t, rm, "kafka.producer.messages", "payments"); got != 1 {
+		t.Errorf("payments 计数 = %d, want 1", got)
+	}
+}
+
+// 失败路径：errors 记到触发失败的目标 topic。
+func TestProducerEngine_ErrorTopicMetrics(t *testing.T) {
+	reader := newProducerReader(t)
+	eng := newMetricsProducerEngine(t)
+
+	mockProducer := eng.inner.(*mocks.SyncProducer)
+	mockProducer.ExpectSendMessageAndFail(fmt.Errorf("mock error"))
+
+	_ = eng.send(context.Background(), []*sarama.ProducerMessage{
+		{Topic: "orders", Value: sarama.StringEncoder("a")},
+	})
+
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(context.Background(), &rm); err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	if got := sumValue(t, rm, "kafka.producer.errors", "orders"); got != 1 {
+		t.Errorf("orders 错误计数 = %d, want 1", got)
 	}
 }

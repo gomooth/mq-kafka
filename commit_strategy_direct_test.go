@@ -261,10 +261,10 @@ func (s *panicFetchStore) Schedule(_ context.Context, _ *RetryItem) error { retu
 func (s *panicFetchStore) Fetch(_ context.Context, _ time.Time, _ int) ([]*RetryItem, error) {
 	panic("test panic")
 }
-func (s *panicFetchStore) Remove(_ context.Context, _ *RetryItem) error                { return nil }
-func (s *panicFetchStore) Reschedule(_ context.Context, _, _ *RetryItem) error         { return nil }
-func (s *panicFetchStore) LoadAll(_ context.Context) ([]*RetryItem, error)             { return nil, nil }
-func (s *panicFetchStore) Close() error                                                { return nil }
+func (s *panicFetchStore) Remove(_ context.Context, _ *RetryItem) error        { return nil }
+func (s *panicFetchStore) Reschedule(_ context.Context, _, _ *RetryItem) error { return nil }
+func (s *panicFetchStore) LoadAll(_ context.Context) ([]*RetryItem, error)     { return nil, nil }
+func (s *panicFetchStore) Close() error                                        { return nil }
 
 // panicTestLogger tracks if Error was called (for panic recovery)
 type panicTestLogger struct {

@@ -9,10 +9,10 @@ import (
 	"github.com/IBM/sarama"
 	"github.com/gomooth/framework/retry"
 	"github.com/gomooth/framework/xcode"
+	"github.com/gomooth/mq-kafka/internal"
 	"github.com/gomooth/mq/engine"
 	"github.com/gomooth/mq/metrics"
 	"github.com/gomooth/mq/types"
-	"github.com/gomooth/mq-kafka/internal"
 	"github.com/gomooth/xerror"
 	"go.opentelemetry.io/otel/codes"
 )
@@ -190,16 +190,21 @@ func (e *producerEngine) send(ctx context.Context, msgs []*sarama.ProducerMessag
 
 	err := producer.SendMessages(msgs)
 	if err != nil {
-		if m, ok := e.Metrics.(*metrics.ProducerMetrics); ok && m != nil {
-			m.OnError()
+		// 批量失败为 producer 级错误（SendMessages 全批原子），逐条归因不可得——
+		// 记首条 topic 作近似；公开 API 现仅单 topic 批，此处守护内部演进形态
+		if m, ok := e.Metrics.(*metrics.ProducerMetrics); ok && m != nil && len(msgs) > 0 {
+			m.OnError(msgs[0].Topic)
 		}
 		e.markDisconnected()
 		e.triggerReconnect()
 		return xerror.WrapWithXCode(err, xcode.ErrMQPublish)
 	}
 
+	// 逐条按各自 topic 计数（混批场景每条消息归属自己的序列）
 	if m, ok := e.Metrics.(*metrics.ProducerMetrics); ok && m != nil {
-		m.OnProduce(len(msgs))
+		for _, msg := range msgs {
+			m.OnProduce(msg.Topic, 1)
+		}
 	}
 	return nil
 }

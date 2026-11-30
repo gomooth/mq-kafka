@@ -11,10 +11,10 @@ import (
 
 	"github.com/IBM/sarama"
 	"github.com/IBM/sarama/mocks"
+	"github.com/gomooth/mq-kafka/internal"
 	"github.com/gomooth/mq/engine"
 	"github.com/gomooth/mq/metrics"
 	"github.com/gomooth/mq/types"
-	"github.com/gomooth/mq-kafka/internal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -757,7 +757,7 @@ func (m *mockClaim) Partition() int32 {
 	return 0
 }
 
-func (m *mockClaim) InitialOffset() int64      { return 0 }
+func (m *mockClaim) InitialOffset() int64       { return 0 }
 func (m *mockClaim) HighWaterMarkOffset() int64 { return 0 }
 
 // mockClaimWithChannel uses a pre-created channel for Messages
@@ -776,15 +776,15 @@ type mockConsumerGroupSessionWithContext struct {
 	ctx context.Context
 }
 
-func (m *mockConsumerGroupSessionWithContext) Claims() map[string][]int32               { return nil }
-func (m *mockConsumerGroupSessionWithContext) MemberID() string                         { return "test-member" }
-func (m *mockConsumerGroupSessionWithContext) GenerationID() int32                      { return 1 }
-func (m *mockConsumerGroupSessionWithContext) MarkOffset(string, int32, int64, string)  {}
-func (m *mockConsumerGroupSessionWithContext) Commit()                                  {}
-func (m *mockConsumerGroupSessionWithContext) ResetOffset(string, int32, int64, string) {}
+func (m *mockConsumerGroupSessionWithContext) Claims() map[string][]int32                      { return nil }
+func (m *mockConsumerGroupSessionWithContext) MemberID() string                                { return "test-member" }
+func (m *mockConsumerGroupSessionWithContext) GenerationID() int32                             { return 1 }
+func (m *mockConsumerGroupSessionWithContext) MarkOffset(string, int32, int64, string)         {}
+func (m *mockConsumerGroupSessionWithContext) Commit()                                         {}
+func (m *mockConsumerGroupSessionWithContext) ResetOffset(string, int32, int64, string)        {}
 func (m *mockConsumerGroupSessionWithContext) MarkMessage(_ *sarama.ConsumerMessage, _ string) {}
-func (m *mockConsumerGroupSessionWithContext) Context() context.Context                 { return m.ctx }
-func (m *mockConsumerGroupSessionWithContext) Close()                                   {}
+func (m *mockConsumerGroupSessionWithContext) Context() context.Context                        { return m.ctx }
+func (m *mockConsumerGroupSessionWithContext) Close()                                          {}
 
 // ==================== 辅助函数 ====================
 

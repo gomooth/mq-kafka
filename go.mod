@@ -1,12 +1,14 @@
 module github.com/gomooth/mq-kafka
 
-go 1.26.10
+go 1.27.0
+
+toolchain go1.27.4
 
 require (
 	github.com/IBM/sarama v1.62.0
 	github.com/alicebob/miniredis/v2 v2.41.0
 	github.com/gomooth/framework v0.2.0
-	github.com/gomooth/mq v0.3.1
+	github.com/gomooth/mq v0.4.0
 	github.com/gomooth/xerror v0.1.0
 	github.com/redis/go-redis/v9 v9.24.1
 	github.com/stretchr/testify v1.12.1

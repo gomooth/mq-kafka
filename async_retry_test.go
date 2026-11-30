@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,9 +13,12 @@ import (
 	"github.com/IBM/sarama"
 	"github.com/gomooth/framework/retry"
 	"github.com/gomooth/mq/logutil"
+	"github.com/gomooth/mq/metrics"
 	"github.com/gomooth/mq/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
 
 func TestAsyncRetry_SetSessionClearSession(t *testing.T) {
@@ -874,20 +878,20 @@ func TestAsyncRetry_recoverPendingWithLogger(t *testing.T) {
 // fetchErrorStore always returns error on Fetch
 type fetchErrorStore struct{}
 
-func (s *fetchErrorStore) Schedule(_ context.Context, _ *RetryItem) error             { return nil }
+func (s *fetchErrorStore) Schedule(_ context.Context, _ *RetryItem) error { return nil }
 func (s *fetchErrorStore) Fetch(_ context.Context, _ time.Time, _ int) ([]*RetryItem, error) {
 	return nil, errors.New("redis connection error")
 }
-func (s *fetchErrorStore) Remove(_ context.Context, _ *RetryItem) error                { return nil }
-func (s *fetchErrorStore) Reschedule(_ context.Context, _, _ *RetryItem) error         { return nil }
-func (s *fetchErrorStore) LoadAll(_ context.Context) ([]*RetryItem, error)             { return nil, nil }
-func (s *fetchErrorStore) Close() error                                                { return nil }
+func (s *fetchErrorStore) Remove(_ context.Context, _ *RetryItem) error        { return nil }
+func (s *fetchErrorStore) Reschedule(_ context.Context, _, _ *RetryItem) error { return nil }
+func (s *fetchErrorStore) LoadAll(_ context.Context) ([]*RetryItem, error)     { return nil, nil }
+func (s *fetchErrorStore) Close() error                                        { return nil }
 
 // fetchReturnItemStore returns items on first Fetch call, then empty
 type fetchReturnItemStore struct {
-	items       []*RetryItem
+	items        []*RetryItem
 	removeCalled atomic.Bool
-	fetchCount  atomic.Int32
+	fetchCount   atomic.Int32
 }
 
 func (s *fetchReturnItemStore) Schedule(_ context.Context, _ *RetryItem) error { return nil }
@@ -905,8 +909,8 @@ func (s *fetchReturnItemStore) Remove(_ context.Context, _ *RetryItem) error {
 	return nil
 }
 func (s *fetchReturnItemStore) Reschedule(_ context.Context, _, _ *RetryItem) error { return nil }
-func (s *fetchReturnItemStore) LoadAll(_ context.Context) ([]*RetryItem, error)      { return nil, nil }
-func (s *fetchReturnItemStore) Close() error                                         { return nil }
+func (s *fetchReturnItemStore) LoadAll(_ context.Context) ([]*RetryItem, error)     { return nil, nil }
+func (s *fetchReturnItemStore) Close() error                                        { return nil }
 
 // ==================== Mock 类型 ====================
 
@@ -928,8 +932,8 @@ func (s *nonWatermarkMockStore) Remove(_ context.Context, _ *RetryItem) error {
 	return nil
 }
 func (s *nonWatermarkMockStore) Reschedule(_ context.Context, _, _ *RetryItem) error { return nil }
-func (s *nonWatermarkMockStore) LoadAll(_ context.Context) ([]*RetryItem, error)      { return nil, nil }
-func (s *nonWatermarkMockStore) Close() error                                         { return nil }
+func (s *nonWatermarkMockStore) LoadAll(_ context.Context) ([]*RetryItem, error)     { return nil, nil }
+func (s *nonWatermarkMockStore) Close() error                                        { return nil }
 
 // failScheduleStore always fails Schedule
 type failScheduleStore struct{}
@@ -940,10 +944,10 @@ func (s *failScheduleStore) Schedule(_ context.Context, _ *RetryItem) error {
 func (s *failScheduleStore) Fetch(_ context.Context, _ time.Time, _ int) ([]*RetryItem, error) {
 	return nil, nil
 }
-func (s *failScheduleStore) Remove(_ context.Context, _ *RetryItem) error              { return nil }
-func (s *failScheduleStore) Reschedule(_ context.Context, _, _ *RetryItem) error       { return nil }
-func (s *failScheduleStore) LoadAll(_ context.Context) ([]*RetryItem, error)           { return nil, nil }
-func (s *failScheduleStore) Close() error                                              { return nil }
+func (s *failScheduleStore) Remove(_ context.Context, _ *RetryItem) error        { return nil }
+func (s *failScheduleStore) Reschedule(_ context.Context, _, _ *RetryItem) error { return nil }
+func (s *failScheduleStore) LoadAll(_ context.Context) ([]*RetryItem, error)     { return nil, nil }
+func (s *failScheduleStore) Close() error                                        { return nil }
 
 // failRescheduleStore always fails Reschedule
 type failRescheduleStore struct{}
@@ -963,9 +967,9 @@ func (s *failRescheduleStore) Close() error                                    {
 
 // mockStoreWithLoadAll 用于测试 recoverPending
 type mockStoreWithLoadAll struct {
-	items       []*RetryItem
-	loadAllErr  error
-	scheduleErr error
+	items          []*RetryItem
+	loadAllErr     error
+	scheduleErr    error
 	scheduleCalled atomic.Int32
 }
 
@@ -976,10 +980,12 @@ func (s *mockStoreWithLoadAll) Schedule(_ context.Context, _ *RetryItem) error {
 func (s *mockStoreWithLoadAll) Fetch(_ context.Context, _ time.Time, _ int) ([]*RetryItem, error) {
 	return nil, nil
 }
-func (s *mockStoreWithLoadAll) Remove(_ context.Context, _ *RetryItem) error              { return nil }
-func (s *mockStoreWithLoadAll) Reschedule(_ context.Context, _, _ *RetryItem) error       { return nil }
-func (s *mockStoreWithLoadAll) LoadAll(_ context.Context) ([]*RetryItem, error)           { return s.items, s.loadAllErr }
-func (s *mockStoreWithLoadAll) Close() error                                              { return nil }
+func (s *mockStoreWithLoadAll) Remove(_ context.Context, _ *RetryItem) error        { return nil }
+func (s *mockStoreWithLoadAll) Reschedule(_ context.Context, _, _ *RetryItem) error { return nil }
+func (s *mockStoreWithLoadAll) LoadAll(_ context.Context) ([]*RetryItem, error) {
+	return s.items, s.loadAllErr
+}
+func (s *mockStoreWithLoadAll) Close() error { return nil }
 
 // testDeadLetterHandler implements DeadLetterHandler
 type testDeadLetterHandler struct {
@@ -1006,4 +1012,182 @@ func newTestAsyncRetryEngine(t *testing.T, maxRetry int, handlerTimeout time.Dur
 	return newAsyncRetryEngineWithStore("test-group", handler, maxRetry,
 		&retry.ExponentialDelay{Base: time.Millisecond, Max: time.Second},
 		handlerTimeout, 1, nil, nil, nil)
+}
+
+// --- group 接线与安置失败零标记（维度化契约补测）---
+
+// group 维度经构造闭包接线：engine 持有的指标实例即注册时传入实例
+// （per-registration 接线断言；group label 语义由 mq 仓 metrics 测试锁定）。
+func TestAsyncRetryEngine_GroupWiring(t *testing.T) {
+	m := metrics.NewConsumerMetrics("kafka", "g1")
+	handler := types.FuncHandler(func(ctx context.Context, msg types.Message) error {
+		return nil
+	})
+	eng := newAsyncRetryEngineWithStore("g1", handler, 0,
+		&retry.ExponentialDelay{Base: time.Millisecond, Max: time.Second},
+		0, 1, nil, nil, m)
+
+	require.Same(t, m, eng.metrics, "engine 应持有构造传入的同一指标实例")
+}
+
+// countingStrategy 计数 CommitStrategy 全部方法调用。
+type countingStrategy struct {
+	calls atomic.Int32
+}
+
+func (c *countingStrategy) OnSuccess(ctx context.Context, session sarama.ConsumerGroupSession, item *RetryItem) {
+	c.calls.Add(1)
+}
+func (c *countingStrategy) OnExhausted(ctx context.Context, session sarama.ConsumerGroupSession, item *RetryItem) {
+	c.calls.Add(1)
+}
+func (c *countingStrategy) OnScheduleFailed(ctx context.Context, session sarama.ConsumerGroupSession, item *RetryItem) {
+	c.calls.Add(1)
+}
+func (c *countingStrategy) StartWorkers(ctx context.Context, wg *sync.WaitGroup, processFn func(ctx context.Context, item *RetryItem)) {
+}
+func (c *countingStrategy) OnClearSession() {
+	c.calls.Add(1)
+}
+func (c *countingStrategy) OnShutdown(shutdownCtx context.Context) {
+	c.calls.Add(1)
+}
+func (c *countingStrategy) MarkImmediate(session sarama.ConsumerGroupSession, msg *sarama.ConsumerMessage) {
+	c.calls.Add(1)
+}
+func (c *countingStrategy) OnEnqueue(msg *sarama.ConsumerMessage) {
+	c.calls.Add(1)
+}
+
+type failingDeadLetter struct{}
+
+func (failingDeadLetter) OnDeadLetter(ctx context.Context, msg types.Message, lastErr error) error {
+	return errors.New("dead letter down")
+}
+
+// 安置失败（HandleExhausted 返 false）时零标记：不 MarkMessage、不触发任何
+// 提交策略动作——偏移不提交，由上层决定补偿。
+func TestAsyncRetry_DeadLetterFailZeroMarks(t *testing.T) {
+	handler := types.FuncHandler(func(ctx context.Context, msg types.Message) error {
+		return errors.New("handler boom")
+	})
+	eng := newAsyncRetryEngineWithStore("g1", handler, 0,
+		&retry.ExponentialDelay{Base: time.Millisecond, Max: time.Second},
+		0, 1, nil, nil, nil)
+
+	cs := &countingStrategy{}
+	eng.strategy = cs
+	eng.deadLetter = failingDeadLetter{}
+
+	session := newMockSession()
+	msg := &sarama.ConsumerMessage{
+		Topic: "orders", Partition: 0, Offset: 42, Value: []byte("hello"),
+	}
+
+	assert.NotPanics(t, func() {
+		eng.OnMessage(context.Background(), session, msg)
+	})
+
+	assert.Empty(t, session.marks, "安置失败路径不应 MarkMessage")
+	assert.Zero(t, cs.calls.Load(), "安置失败路径不应触发任何提交策略动作")
+}
+
+// --- 终审挂账清偿补测 ---
+
+// group 接线的引擎调用行为：handler 成功轮经 engine 真调 metrics 实例
+// （kafka.consumer.messages{topic,group,outcome} 真数据点，不止实例同一性）。
+func TestAsyncRetryEngine_GroupWiringBehavior(t *testing.T) {
+	reader := newProducerReader(t)
+
+	m := metrics.NewConsumerMetrics("kafka", "g1")
+	handler := types.FuncHandler(func(ctx context.Context, msg types.Message) error {
+		return nil
+	})
+	eng := newAsyncRetryEngineWithStore("g1", handler, 0,
+		&retry.ExponentialDelay{Base: time.Millisecond, Max: time.Second},
+		0, 1, nil, nil, m)
+
+	session := newMockSession()
+	msg := &sarama.ConsumerMessage{
+		Topic: "orders", Partition: 0, Offset: 7, Value: []byte("hello"),
+	}
+	eng.OnMessage(context.Background(), session, msg)
+
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(context.Background(), &rm))
+	found := false
+	for _, sm := range rm.ScopeMetrics {
+		for _, met := range sm.Metrics {
+			if met.Name != "kafka.consumer.messages" {
+				continue
+			}
+			sum, ok := met.Data.(metricdata.Sum[int64])
+			require.True(t, ok)
+			for _, dp := range sum.DataPoints {
+				topic, _ := dp.Attributes.Value(attribute.Key("topic"))
+				group, _ := dp.Attributes.Value(attribute.Key("group"))
+				outcome, _ := dp.Attributes.Value(attribute.Key("outcome"))
+				if topic.AsString() == "orders" && group.AsString() == "g1" && outcome.AsString() == "success" {
+					assert.Equal(t, int64(1), dp.Value)
+					found = true
+				}
+			}
+		}
+	}
+	assert.True(t, found, "引擎成功轮应产生 group=g1 的消费指标数据点")
+}
+
+// countingStrategyV2 分方法计数（Schedule 失败分支断言口径）。
+type countingStrategyV2 struct {
+	markImmediateCalls   atomic.Int32
+	onScheduleFailedCalls atomic.Int32
+}
+
+func (c *countingStrategyV2) OnSuccess(ctx context.Context, session sarama.ConsumerGroupSession, item *RetryItem) {
+}
+func (c *countingStrategyV2) OnExhausted(ctx context.Context, session sarama.ConsumerGroupSession, item *RetryItem) {
+}
+func (c *countingStrategyV2) OnScheduleFailed(ctx context.Context, session sarama.ConsumerGroupSession, item *RetryItem) {
+	c.onScheduleFailedCalls.Add(1)
+}
+func (c *countingStrategyV2) StartWorkers(ctx context.Context, wg *sync.WaitGroup, processFn func(ctx context.Context, item *RetryItem)) {
+}
+func (c *countingStrategyV2) OnClearSession() {
+}
+func (c *countingStrategyV2) OnShutdown(shutdownCtx context.Context) {
+}
+func (c *countingStrategyV2) MarkImmediate(session sarama.ConsumerGroupSession, msg *sarama.ConsumerMessage) {
+	c.markImmediateCalls.Add(1)
+}
+func (c *countingStrategyV2) OnEnqueue(msg *sarama.ConsumerMessage) {
+}
+
+// Schedule 失败降级分支与 maxRetry=0 直耗尽共用「安置失败零标记」出口：
+// store 调度失败 + 死信安置失败 → 不 MarkMessage、不 MarkImmediate、
+// 不 OnScheduleFailed（偏移不提交，由上层补偿）。
+func TestAsyncRetry_ScheduleFailDeadLetterFailZeroMarks(t *testing.T) {
+	handler := types.FuncHandler(func(ctx context.Context, msg types.Message) error {
+		return errors.New("handler boom")
+	})
+	store := &mockStoreWithLoadAll{scheduleErr: errors.New("store down")}
+	eng := newAsyncRetryEngineWithStore("g1", handler, 1,
+		&retry.ExponentialDelay{Base: time.Millisecond, Max: time.Second},
+		0, 1, store, nil, nil)
+
+	cs := &countingStrategyV2{}
+	eng.strategy = cs
+	eng.deadLetter = failingDeadLetter{}
+
+	session := newMockSession()
+	msg := &sarama.ConsumerMessage{
+		Topic: "orders", Partition: 0, Offset: 43, Value: []byte("hello"),
+	}
+
+	assert.NotPanics(t, func() {
+		eng.OnMessage(context.Background(), session, msg)
+	})
+
+	assert.Empty(t, session.marks, "Schedule 失败+安置失败路径不应 MarkMessage")
+	assert.Zero(t, cs.markImmediateCalls.Load(), "不应 MarkImmediate")
+	assert.Zero(t, cs.onScheduleFailedCalls.Load(), "安置失败时不应 OnScheduleFailed")
 }

@@ -305,14 +305,14 @@ type markOffsetCall struct {
 	offset    int64
 }
 
-func (m *markOffsetTrackingSession) Claims() map[string][]int32               { return nil }
-func (m *markOffsetTrackingSession) MemberID() string                         { return "test-member" }
-func (m *markOffsetTrackingSession) GenerationID() int32                      { return 1 }
+func (m *markOffsetTrackingSession) Claims() map[string][]int32 { return nil }
+func (m *markOffsetTrackingSession) MemberID() string           { return "test-member" }
+func (m *markOffsetTrackingSession) GenerationID() int32        { return 1 }
 func (m *markOffsetTrackingSession) MarkOffset(topic string, partition int32, offset int64, _ string) {
 	m.offsets = append(m.offsets, markOffsetCall{topic: topic, partition: partition, offset: offset})
 }
-func (m *markOffsetTrackingSession) Commit()                                  {}
-func (m *markOffsetTrackingSession) ResetOffset(string, int32, int64, string) {}
+func (m *markOffsetTrackingSession) Commit()                                         {}
+func (m *markOffsetTrackingSession) ResetOffset(string, int32, int64, string)        {}
 func (m *markOffsetTrackingSession) MarkMessage(_ *sarama.ConsumerMessage, _ string) {}
-func (m *markOffsetTrackingSession) Context() context.Context                 { return context.Background() }
-func (m *markOffsetTrackingSession) Close()                                   {}
+func (m *markOffsetTrackingSession) Context() context.Context                        { return context.Background() }
+func (m *markOffsetTrackingSession) Close()                                          {}

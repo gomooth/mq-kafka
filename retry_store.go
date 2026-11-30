@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gomooth/mq/logutil"
 	"github.com/gomooth/mq-kafka/internal"
+	"github.com/gomooth/mq/logutil"
 )
 
 // 编译时接口检查
