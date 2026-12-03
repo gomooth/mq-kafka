@@ -1,6 +1,9 @@
 package kafka
 
 import (
+	"context"
+
+	"github.com/gomooth/mq/types"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -21,4 +24,38 @@ func TestNewEngineValid(t *testing.T) {
 	require.NotNil(t, svr)
 
 	assert.Equal(t, uint(0), svr.Count())
+}
+
+// ---------------------------------------------------------------------------
+// 构造面归一：NewConsumer opts-only + NewProducer 构造校验 + maxRetry 缺省
+// ---------------------------------------------------------------------------
+
+// TestNewProducer_EmptyAddrsError 空 Addrs 构造即报错（不静默延迟到启动）
+func TestNewProducer_EmptyAddrsError(t *testing.T) {
+	_, err := NewProducer(ProducerConfig{})
+	assert.Error(t, err, "空 Addrs 应构造报错")
+	assert.Contains(t, err.Error(), "addrs")
+}
+
+// TestNewConsumer_WithBrokersForm opts-only 形态构造（brokers 经 WithBrokers 注入引擎）
+func TestNewConsumer_WithBrokersForm(t *testing.T) {
+	eng := NewConsumer(WithBrokers([]string{"broker1:9092", "broker2:9092"})).(*consumerEngine)
+	assert.Equal(t, []string{"broker1:9092", "broker2:9092"}, eng.brokers)
+}
+
+// TestConsumer_MaxRetryDefault 构造缺省 maxRetry=3（对齐四引擎；显式 0 不被吞）
+func TestConsumer_MaxRetryDefault(t *testing.T) {
+	eng := NewConsumer(WithBrokers([]string{"b:9092"}),
+		WithConsumer("g1", types.FuncHandler(func(ctx context.Context, msg types.Message) error {
+			return nil
+		}), "orders"),
+	).(*consumerEngine)
+	assert.Equal(t, 3, eng.config.maxRetry, "不设置时应缺省 3")
+
+	eng2 := NewConsumer(WithBrokers([]string{"b:9092"}), WithMaxRetry(0),
+		WithConsumer("g1", types.FuncHandler(func(ctx context.Context, msg types.Message) error {
+			return nil
+		}), "orders"),
+	).(*consumerEngine)
+	assert.Equal(t, 0, eng2.config.maxRetry, "WithMaxRetry(0) 显式不重试不被缺省吞掉")
 }

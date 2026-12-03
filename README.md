@@ -20,7 +20,10 @@
 ### 生产者
 
 ```go
-producer := kafka.NewProducer([]string{"localhost:9092"})
+producer, err := kafka.NewProducer(kafka.ProducerConfig{Addrs: []string{"localhost:9092"}})
+if err != nil {
+    // 空 Addrs 构造即报错，不静默
+}
 
 mgr := app.NewManager()
 mgr.Register(producer)
@@ -46,7 +49,8 @@ err = producer.ProduceOrdered(context.Background(), "orders",
 ### 消费者
 
 ```go
-consumer := kafka.NewConsumer([]string{"localhost:9092"},
+consumer := kafka.NewConsumer(
+    kafka.WithBrokers([]string{"localhost:9092"}),
     kafka.WithConsumer("order-group", orderHandler, "orders"),
     kafka.WithMaxRetry(3),
 )
@@ -63,14 +67,14 @@ mgr.MustRun(context.Background())
 ### 创建
 
 ```go
-consumer := kafka.NewConsumer(brokers []string, opts ...ConsumerOption)
+consumer := kafka.NewConsumer(append([]kafka.ConsumerOption{kafka.WithBrokers(brokers)}, opts...)...)
 ```
 
 ### 配置选项
 
 | 选项 | 说明 | 默认值 |
 |------|------|--------|
-| `WithMaxRetry(n)` | 最大重试次数，0=不重试 | 0 |
+| `WithMaxRetry(n)` | 最大重试次数，0=显式不重试 | 3（四引擎统一缺省） |
 | `WithBackoff(b)` | 退避策略 | — |
 | `WithHandlerTimeout(d)` | 单次 handler 超时 | 0（不限） |
 | `WithRetryMode(mode)` | 重试模式 | `RetryModeSync` |
@@ -91,12 +95,13 @@ consumer := kafka.NewConsumer(brokers []string, opts ...ConsumerOption)
 
 ```go
 // 方式一：预注册（推荐）
-consumer := kafka.NewConsumer(brokers,
+consumer := kafka.NewConsumer(
+    kafka.WithBrokers(brokers),
     kafka.WithConsumer("order-group", orderHandler, "orders"),
 )
 
 // 方式二：启动前注册（同一 group 可订阅多个 topic）
-consumer := kafka.NewConsumer(brokers)
+consumer := kafka.NewConsumer(kafka.WithBrokers(brokers))
 consumer.Register("order-group", orderHandler, "orders", "orders-retry")
 ```
 
@@ -143,7 +148,8 @@ func (h *OrderHandler) OnDeadLetter(ctx context.Context, topic string, msg []byt
 Handle 失败后在当前 goroutine 中立即重试，阻塞该 partition 的消费。
 
 ```go
-consumer := kafka.NewConsumer(brokers,
+consumer := kafka.NewConsumer(
+    kafka.WithBrokers(brokers),
     kafka.WithRetryMode(kafka.RetryModeSync),
     kafka.WithMaxRetry(3),
     kafka.WithSyncRetryMaxTotalTimeout(30*time.Second),
@@ -158,14 +164,18 @@ Handle 失败后将消息存入 RetryStore，由独立 worker 异步处理，不
 
 ```go
 // 内存水位线模式（进程重启后重试项丢失）
-consumer := kafka.NewConsumer(brokers,
+consumer := kafka.NewConsumer(
+    kafka.WithBrokers(brokers),
     kafka.WithRetryMode(kafka.RetryModeAsync),
     kafka.WithMaxRetry(3),
 )
 
-// Redis 持久化模式（进程重启后可恢复）
+// Redis 持久化模式（进程重启后可恢复）——注意：这使引擎在 Kafka 之外
+// 额外依赖一个 Redis 基础设施（客户端由调用方构造注入，引擎不经配置
+// 自动建连）；部署规划须将其纳入依赖清单
 store := kafka.NewRedisRetryStore(redisClient)
-consumer := kafka.NewConsumer(brokers,
+consumer := kafka.NewConsumer(
+    kafka.WithBrokers(brokers),
     kafka.WithRetryMode(kafka.RetryModeAsync),
     kafka.WithMaxRetry(3),
     kafka.WithRetryStore(store),
@@ -245,7 +255,7 @@ type RetryItem struct {
 ### 创建
 
 ```go
-producer := kafka.NewProducer(brokers []string, opts ...ProducerOption)
+producer, err := kafka.NewProducer(cfg ProducerConfig, opts ...ProducerOption) (IProducer, error)
 ```
 
 ### 配置选项
@@ -290,12 +300,13 @@ err := producer.ProduceOrdered(ctx, "orders",
 Consumer 和 Producer 均实现 `app.IApp` + `app.HealthChecker`，推荐通过 `app.Manager` 统一管理：
 
 ```go
-consumer := kafka.NewConsumer(brokers,
+consumer := kafka.NewConsumer(
+    kafka.WithBrokers(brokers),
     kafka.WithConsumer("order-group", orderHandler, "orders"),
     kafka.WithRetryMode(kafka.RetryModeAsync),
     kafka.WithMaxRetry(3),
 )
-producer := kafka.NewProducer(brokers)
+producer, err := kafka.NewProducer(kafka.ProducerConfig{Addrs: brokers})
 
 mgr := app.NewManager()
 mgr.Register(producer)

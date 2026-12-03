@@ -1139,7 +1139,7 @@ func TestAsyncRetryEngine_GroupWiringBehavior(t *testing.T) {
 
 // countingStrategyV2 分方法计数（Schedule 失败分支断言口径）。
 type countingStrategyV2 struct {
-	markImmediateCalls   atomic.Int32
+	markImmediateCalls    atomic.Int32
 	onScheduleFailedCalls atomic.Int32
 }
 

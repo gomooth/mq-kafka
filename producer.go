@@ -2,6 +2,7 @@ package kafka
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/gomooth/mq/types"
@@ -12,9 +13,12 @@ type ProducerConfig struct {
 	Addrs []string
 }
 
-// NewProducer 创建生产者实例（空 Addrs 时 engine 启动报错——此处保构造宽松以兼容
-// sarama mock 测试形态；装配侧守门由模板 mqhelper 的 engine 显式必填承担）。
-func NewProducer(cfg ProducerConfig, opts ...ProducerOption) types.IProducer {
+// NewProducer 创建生产者实例（空 Addrs 构造即报错，不静默延迟到启动；
+// mock 测试经白盒注入 engine.inner，不走本构造）。
+func NewProducer(cfg ProducerConfig, opts ...ProducerOption) (types.IProducer, error) {
+	if len(cfg.Addrs) == 0 {
+		return nil, errors.New("kafka producer addrs not configured")
+	}
 	pc := producerConfig{
 		timeout: 5 * time.Second,
 	}
@@ -23,7 +27,7 @@ func NewProducer(cfg ProducerConfig, opts ...ProducerOption) types.IProducer {
 	}
 
 	engine := newProducerEngine(cfg.Addrs, &pc)
-	return &producerImpl{engine: engine}
+	return &producerImpl{engine: engine}, nil
 }
 
 // producerImpl 生产者实现，包装 producerEngine 并实现 IProducer 接口

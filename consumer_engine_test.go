@@ -15,7 +15,7 @@ import (
 func TestConsumerEngine_RegisterWithGroup(t *testing.T) {
 	// Test Register with WithGroup option - validates the full Register path
 	// including ApplyRegisterOptions and createRegistration
-	c := NewConsumer([]string{"localhost:9092"},
+	c := NewConsumer(WithBrokers([]string{"127.0.0.1:59999"}),
 		WithConsumerLogger(newTestSlogLogger()),
 		WithConsumerSaramaConfig(sarama.NewConfig()),
 	).(*consumerEngine)
@@ -29,7 +29,7 @@ func TestConsumerEngine_RegisterWithGroup(t *testing.T) {
 }
 
 func TestConsumerEngine_RegisterWithExtraTopics(t *testing.T) {
-	c := NewConsumer([]string{"localhost:9092"},
+	c := NewConsumer(WithBrokers([]string{"127.0.0.1:59999"}),
 		WithConsumerLogger(newTestSlogLogger()),
 		WithConsumerSaramaConfig(sarama.NewConfig()),
 	).(*consumerEngine)
@@ -46,7 +46,7 @@ func TestConsumerEngine_RegisterWithExtraTopics(t *testing.T) {
 }
 
 func TestConsumerEngine_RegisterEmptyTopic(t *testing.T) {
-	c := NewConsumer([]string{"localhost:9092"},
+	c := NewConsumer(WithBrokers([]string{"localhost:9092"}),
 		WithConsumerLogger(newTestSlogLogger()),
 		WithConsumerSaramaConfig(sarama.NewConfig()),
 	).(*consumerEngine)
@@ -65,7 +65,7 @@ func TestConsumerEngine_RegisterEmptyTopic(t *testing.T) {
 func TestConsumerEngine_RegisterWithCustomSaramaConfig(t *testing.T) {
 	// When engine has a custom saramaConfig, Register should use it
 	saramaCfg := sarama.NewConfig()
-	c := NewConsumer([]string{"localhost:9092"},
+	c := NewConsumer(WithBrokers([]string{"127.0.0.1:59999"}),
 		WithConsumerLogger(newTestSlogLogger()),
 		WithConsumerSaramaConfig(saramaCfg),
 	).(*consumerEngine)
@@ -79,7 +79,7 @@ func TestConsumerEngine_RegisterWithCustomSaramaConfig(t *testing.T) {
 
 func TestConsumerEngine_RegisterWithDefaultTimeout(t *testing.T) {
 	// When no custom saramaConfig and no timeout, should use default 5s timeout
-	c := NewConsumer([]string{"localhost:9092"},
+	c := NewConsumer(WithBrokers([]string{"127.0.0.1:59999"}),
 		WithConsumerLogger(newTestSlogLogger()),
 	).(*consumerEngine)
 
@@ -90,7 +90,7 @@ func TestConsumerEngine_RegisterWithDefaultTimeout(t *testing.T) {
 }
 
 func TestConsumerEngine_StartShutdownLifecycle(t *testing.T) {
-	c := NewConsumer([]string{"localhost:9092"},
+	c := NewConsumer(WithBrokers([]string{"localhost:9092"}),
 		WithConsumerLogger(newTestSlogLogger()),
 		WithMaxRetry(0),
 	).(*consumerEngine)
@@ -125,7 +125,7 @@ func TestConsumerEngine_StartShutdownLifecycle(t *testing.T) {
 }
 
 func TestConsumerEngine_ShutdownWithCancelFunc(t *testing.T) {
-	c := NewConsumer([]string{"localhost:9092"},
+	c := NewConsumer(WithBrokers([]string{"localhost:9092"}),
 		WithConsumerLogger(newTestSlogLogger()),
 		WithMaxRetry(0),
 	).(*consumerEngine)
@@ -159,7 +159,7 @@ func TestConsumerEngine_ShutdownWithCancelFunc(t *testing.T) {
 
 func TestConsumerEngine_HandleContextCancel(t *testing.T) {
 	// Test the handle loop exits when state is not Running
-	c := NewConsumer([]string{"localhost:9092"},
+	c := NewConsumer(WithBrokers([]string{"localhost:9092"}),
 		WithConsumerLogger(newTestSlogLogger()),
 	).(*consumerEngine)
 
@@ -192,7 +192,7 @@ func TestConsumerEngine_HandleContextCancel(t *testing.T) {
 
 func TestConsumerEngine_createRegistrationWithGroupFailedHandler(t *testing.T) {
 	// Test that createRegistration picks up group-level failed handler
-	c := NewConsumer([]string{"localhost:9092"},
+	c := NewConsumer(WithBrokers([]string{"localhost:9092"}),
 		WithConsumerLogger(newTestSlogLogger()),
 		WithConsumeGroupFailedHandler("my-group", func(ctx context.Context, msg types.Message, err error) {}),
 	).(*consumerEngine)
@@ -203,7 +203,7 @@ func TestConsumerEngine_createRegistrationWithGroupFailedHandler(t *testing.T) {
 }
 
 func TestConsumerEngine_CountAfterRegistrations(t *testing.T) {
-	c := NewConsumer([]string{"localhost:9092"},
+	c := NewConsumer(WithBrokers([]string{"localhost:9092"}),
 		WithConsumerLogger(newTestSlogLogger()),
 		WithMaxRetry(0),
 	).(*consumerEngine)
@@ -228,7 +228,7 @@ func TestConsumerEngine_CountAfterRegistrations(t *testing.T) {
 
 func TestConsumerEngine_ShutdownCtxTimeout(t *testing.T) {
 	// Test that Shutdown respects the context timeout
-	c := NewConsumer([]string{"localhost:9092"},
+	c := NewConsumer(WithBrokers([]string{"localhost:9092"}),
 		WithConsumerLogger(newTestSlogLogger()),
 		WithMaxRetry(0),
 	).(*consumerEngine)

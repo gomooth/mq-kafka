@@ -14,6 +14,7 @@ import (
 	"github.com/gomooth/mq/engine"
 	"github.com/gomooth/mq/metrics"
 	"github.com/gomooth/mq/types"
+	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
@@ -141,7 +142,7 @@ func TestProducerEngine_CancelledContext(t *testing.T) {
 
 func TestProducerEngine_StartStateTransition(t *testing.T) {
 	eng := &producerEngine{
-		brokers:     []string{"localhost:9092"},
+		brokers:     []string{"127.0.0.1:59999"},
 		config:      internal.BuildProducerConfig(5 * time.Second),
 		reconnectCh: make(chan struct{}, 1),
 	}
@@ -218,7 +219,8 @@ func TestProducerEngine_TriggerReconnect(t *testing.T) {
 }
 
 func TestNewProducer(t *testing.T) {
-	p := NewProducer(ProducerConfig{Addrs: []string{"localhost:9092"}})
+	p, err := NewProducer(ProducerConfig{Addrs: []string{"localhost:9092"}})
+	require.NoError(t, err)
 	if p == nil {
 		t.Fatal("expected non-nil producer")
 	}
@@ -228,7 +230,8 @@ func TestNewProducer(t *testing.T) {
 }
 
 func TestNewProducer_WithTimeout(t *testing.T) {
-	p := NewProducer(ProducerConfig{Addrs: []string{"localhost:9092"}}, WithProducerTimeout(10*time.Second))
+	p, err := NewProducer(ProducerConfig{Addrs: []string{"localhost:9092"}}, WithProducerTimeout(10*time.Second))
+	require.NoError(t, err)
 	if p == nil {
 		t.Fatal("expected non-nil producer")
 	}

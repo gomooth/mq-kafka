@@ -388,3 +388,35 @@ func metricSum(t *testing.T, rm metricdata.ResourceMetrics, name string, want ma
 	}
 	return 0
 }
+
+// TestSyncRetry_CancelDuringHandleSkipsSettle 停机中断（处理中 ctx 取消）
+// 不进耗尽安置：不安置（failedstore 不收非失败记录）、不提交 offset——
+// 与内核契约对齐（取消≠失败，消息重投后走完整重试链）。
+func TestSyncRetry_CancelDuringHandleSkipsSettle(t *testing.T) {
+	var settleCalled bool
+	failedFn := func(_ context.Context, _ types.Message, _ error) {
+		settleCalled = true
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	handler := types.FuncHandler(func(_ context.Context, _ types.Message) error {
+		cancel() // 停机打断处理（循环顶部检查已过、耗尽分支未到）
+		return errors.New("interrupted")
+	})
+	strategy := newSyncRetryStrategy("test-group", handler, 0,
+		&retry.FixedDelay{Wait: time.Millisecond},
+		0, nil, nil,
+	)
+	strategy.SetFailedHandler(failedFn)
+
+	session := newMockSession()
+	msg := &sarama.ConsumerMessage{Topic: "test", Partition: 0, Offset: 1, Value: []byte("hello")}
+	strategy.OnMessage(ctx, session, msg)
+
+	if settleCalled {
+		t.Error("停机中断不得进入耗尽安置")
+	}
+	if len(session.marks) != 0 {
+		t.Errorf("停机中断不得提交 offset，实际 %d 条", len(session.marks))
+	}
+}

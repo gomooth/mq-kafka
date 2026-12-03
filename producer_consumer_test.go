@@ -22,7 +22,8 @@ import (
 // ==================== Producer 测试 ====================
 
 func TestNewProducer_DefaultConfig(t *testing.T) {
-	p := NewProducer(ProducerConfig{Addrs: []string{"localhost:9092"}})
+	p, err := NewProducer(ProducerConfig{Addrs: []string{"localhost:9092"}})
+	require.NoError(t, err)
 	require.NotNil(t, p)
 
 	// Verify IProducer interface
@@ -31,18 +32,20 @@ func TestNewProducer_DefaultConfig(t *testing.T) {
 
 func TestNewProducer_WithOptions(t *testing.T) {
 	logger := newTestSlogLogger()
-	p := NewProducer(ProducerConfig{Addrs: []string{"localhost:9092"}},
+	p, err := NewProducer(ProducerConfig{Addrs: []string{"localhost:9092"}},
 		WithProducerTimeout(10*time.Second),
 		WithProducerLogger(logger),
 	)
+	require.NoError(t, err)
 	require.NotNil(t, p)
 }
 
 func TestProducerImpl_StartShutdownCycle(t *testing.T) {
-	p := NewProducer(ProducerConfig{Addrs: []string{"localhost:9092"}})
+	p, err := NewProducer(ProducerConfig{Addrs: []string{"127.0.0.1:59999"}})
+	require.NoError(t, err)
 
 	// Start will fail (no broker), but should not panic
-	err := p.Start(context.Background())
+	err = p.Start(context.Background())
 	assert.Error(t, err)
 
 	// Shutdown from non-running state should be fine
@@ -51,10 +54,11 @@ func TestProducerImpl_StartShutdownCycle(t *testing.T) {
 }
 
 func TestProducerImpl_ProduceNotConnected(t *testing.T) {
-	p := NewProducer(ProducerConfig{Addrs: []string{"localhost:9092"}})
+	p, err := NewProducer(ProducerConfig{Addrs: []string{"localhost:9092"}})
+	require.NoError(t, err)
 
 	// Produce without Start should fail
-	err := p.Produce(context.Background(), "test", []byte("hello"))
+	err = p.Produce(context.Background(), "test", []byte("hello"))
 	assert.Error(t, err)
 
 	err = p.ProduceBatch(context.Background(), "test", [][]byte{[]byte("hello")})
@@ -62,8 +66,9 @@ func TestProducerImpl_ProduceNotConnected(t *testing.T) {
 }
 
 func TestProducerImpl_ProduceBatchEmptyMessages(t *testing.T) {
-	p := NewProducer(ProducerConfig{Addrs: []string{"localhost:9092"}})
-	err := p.ProduceBatch(context.Background(), "test", nil)
+	p, err := NewProducer(ProducerConfig{Addrs: []string{"localhost:9092"}})
+	require.NoError(t, err)
+	err = p.ProduceBatch(context.Background(), "test", nil)
 	assert.Error(t, err)
 }
 
@@ -331,7 +336,7 @@ func TestProducerEngine_ReconnectLoopContextCancel(t *testing.T) {
 // ==================== Consumer 测试 ====================
 
 func TestNewConsumer_DefaultConfig(t *testing.T) {
-	c := NewConsumer([]string{"localhost:9092"})
+	c := NewConsumer(WithBrokers([]string{"localhost:9092"}))
 	require.NotNil(t, c)
 
 	// Verify IConsumeServer interface
@@ -340,7 +345,7 @@ func TestNewConsumer_DefaultConfig(t *testing.T) {
 
 func TestNewConsumer_WithOptions(t *testing.T) {
 	logger := newTestSlogLogger()
-	c := NewConsumer([]string{"localhost:9092"},
+	c := NewConsumer(WithBrokers([]string{"localhost:9092"}),
 		WithConsumerLogger(logger),
 		WithConsumerTimeout(10*time.Second),
 		WithMaxRetry(3),
@@ -352,52 +357,52 @@ func TestNewConsumer_WithOptions(t *testing.T) {
 }
 
 func TestConsumerEngine_CountZero(t *testing.T) {
-	c := NewConsumer([]string{"localhost:9092"}).(*consumerEngine)
+	c := NewConsumer(WithBrokers([]string{"localhost:9092"})).(*consumerEngine)
 	assert.Equal(t, uint(0), c.Count())
 }
 
 func TestConsumerEngine_StartNoConsumers(t *testing.T) {
-	c := NewConsumer([]string{"localhost:9092"}).(*consumerEngine)
+	c := NewConsumer(WithBrokers([]string{"localhost:9092"})).(*consumerEngine)
 	err := c.Start(context.Background())
 	assert.Error(t, err)
 	assert.Equal(t, int32(engine.Idle), c.State.Load())
 }
 
 func TestConsumerEngine_HealthCheckNotRunning(t *testing.T) {
-	c := NewConsumer([]string{"localhost:9092"}).(*consumerEngine)
+	c := NewConsumer(WithBrokers([]string{"localhost:9092"})).(*consumerEngine)
 	err := c.HealthCheck(context.Background())
 	assert.Error(t, err)
 }
 
 func TestConsumerEngine_HealthCheckRunning(t *testing.T) {
-	c := NewConsumer([]string{"localhost:9092"}).(*consumerEngine)
+	c := NewConsumer(WithBrokers([]string{"localhost:9092"})).(*consumerEngine)
 	c.State.Store(engine.Running)
 	err := c.HealthCheck(context.Background())
 	assert.NoError(t, err)
 }
 
 func TestConsumerEngine_ShutdownFromIdle(t *testing.T) {
-	c := NewConsumer([]string{"localhost:9092"}).(*consumerEngine)
+	c := NewConsumer(WithBrokers([]string{"localhost:9092"})).(*consumerEngine)
 	err := c.Shutdown(context.Background())
 	assert.NoError(t, err)
 }
 
 func TestConsumerEngine_StartAlreadyRunning(t *testing.T) {
-	c := NewConsumer([]string{"localhost:9092"}).(*consumerEngine)
+	c := NewConsumer(WithBrokers([]string{"localhost:9092"})).(*consumerEngine)
 	c.State.Store(engine.Running)
 	err := c.Start(context.Background())
 	assert.NoError(t, err) // already running, return nil
 }
 
 func TestConsumerEngine_StartAlreadyClosed(t *testing.T) {
-	c := NewConsumer([]string{"localhost:9092"}).(*consumerEngine)
+	c := NewConsumer(WithBrokers([]string{"localhost:9092"})).(*consumerEngine)
 	c.State.Store(engine.Closed)
 	err := c.Start(context.Background())
 	assert.Error(t, err)
 }
 
 func TestConsumerEngine_RegisterRequiresGroup(t *testing.T) {
-	c := NewConsumer([]string{"localhost:9092"}).(*consumerEngine)
+	c := NewConsumer(WithBrokers([]string{"localhost:9092"})).(*consumerEngine)
 	handler := types.FuncHandler(func(ctx context.Context, msg types.Message) error { return nil })
 
 	// Register without WithGroup should return error
@@ -407,7 +412,7 @@ func TestConsumerEngine_RegisterRequiresGroup(t *testing.T) {
 }
 
 func TestConsumerEngine_RegisterAfterStart(t *testing.T) {
-	c := NewConsumer([]string{"localhost:9092"}).(*consumerEngine)
+	c := NewConsumer(WithBrokers([]string{"localhost:9092"})).(*consumerEngine)
 	c.State.Store(engine.Running)
 
 	handler := types.FuncHandler(func(ctx context.Context, msg types.Message) error { return nil })
@@ -418,7 +423,7 @@ func TestConsumerEngine_RegisterAfterStart(t *testing.T) {
 
 func TestConsumerEngine_safeGo(t *testing.T) {
 	panicHandled := atomic.Bool{}
-	c := NewConsumer([]string{"localhost:9092"},
+	c := NewConsumer(WithBrokers([]string{"localhost:9092"}),
 		WithPanicHandler(func(v any) {
 			panicHandled.Store(true)
 		}),
@@ -433,7 +438,7 @@ func TestConsumerEngine_safeGo(t *testing.T) {
 }
 
 func TestConsumerEngine_safeGoNormal(t *testing.T) {
-	c := NewConsumer([]string{"localhost:9092"}).(*consumerEngine)
+	c := NewConsumer(WithBrokers([]string{"localhost:9092"})).(*consumerEngine)
 
 	completed := atomic.Bool{}
 	c.SafeGo("test-normal", func() {
@@ -446,7 +451,7 @@ func TestConsumerEngine_safeGoNormal(t *testing.T) {
 
 func TestConsumerEngine_newConsumerEngine(t *testing.T) {
 	logger := newTestSlogLogger()
-	c := NewConsumer([]string{"localhost:9092"},
+	c := NewConsumer(WithBrokers([]string{"localhost:9092"}),
 		WithConsumerLogger(logger),
 		WithConsumerTimeout(10*time.Second),
 		WithMaxRetry(3),
@@ -462,7 +467,7 @@ func TestConsumerEngine_newConsumerEngine(t *testing.T) {
 
 func TestConsumerEngine_newConsumerEngine_CustomSaramaConfig(t *testing.T) {
 	saramaCfg := sarama.NewConfig()
-	c := NewConsumer([]string{"localhost:9092"},
+	c := NewConsumer(WithBrokers([]string{"localhost:9092"}),
 		WithConsumerSaramaConfig(saramaCfg),
 	).(*consumerEngine)
 
@@ -472,7 +477,7 @@ func TestConsumerEngine_newConsumerEngine_CustomSaramaConfig(t *testing.T) {
 
 func TestConsumerEngine_newConsumerEngine_WithConsumers(t *testing.T) {
 	handler := types.FuncHandler(func(ctx context.Context, msg types.Message) error { return nil })
-	c := NewConsumer([]string{"localhost:9092"},
+	c := NewConsumer(WithBrokers([]string{"localhost:9092"}),
 		WithConsumer("group1", handler, "topic1"),
 	).(*consumerEngine)
 
@@ -481,7 +486,7 @@ func TestConsumerEngine_newConsumerEngine_WithConsumers(t *testing.T) {
 }
 
 func TestConsumerEngine_ShutdownFromRunning(t *testing.T) {
-	c := NewConsumer([]string{"localhost:9092"}).(*consumerEngine)
+	c := NewConsumer(WithBrokers([]string{"localhost:9092"})).(*consumerEngine)
 	c.State.Store(engine.Running)
 
 	err := c.Shutdown(context.Background())
@@ -502,7 +507,7 @@ func TestConsumerEngine_HealthCheckStates(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c := NewConsumer([]string{"localhost:9092"}).(*consumerEngine)
+			c := NewConsumer(WithBrokers([]string{"localhost:9092"})).(*consumerEngine)
 			c.State.Store(tt.state)
 			err := c.HealthCheck(context.Background())
 			if tt.wantError {
@@ -517,7 +522,7 @@ func TestConsumerEngine_HealthCheckStates(t *testing.T) {
 func TestConsumerEngine_ShutdownWithRegistrations(t *testing.T) {
 	handler := types.FuncHandler(func(ctx context.Context, msg types.Message) error { return nil })
 
-	c := NewConsumer([]string{"localhost:9092"},
+	c := NewConsumer(WithBrokers([]string{"localhost:9092"}),
 		WithConsumerLogger(newTestSlogLogger()),
 		WithMaxRetry(0),
 		WithConsumerSaramaConfig(sarama.NewConfig()),
@@ -548,7 +553,7 @@ func TestConsumerEngine_ShutdownWithRegistrations(t *testing.T) {
 }
 
 func TestConsumerEngine_ShutdownFromShuttingDown(t *testing.T) {
-	c := NewConsumer([]string{"localhost:9092"}).(*consumerEngine)
+	c := NewConsumer(WithBrokers([]string{"localhost:9092"})).(*consumerEngine)
 	c.State.Store(engine.ShuttingDown)
 
 	err := c.Shutdown(context.Background())
@@ -559,7 +564,7 @@ func TestConsumerEngine_StartWithConsumerGroupError(t *testing.T) {
 	// This will fail to create a consumer group (no broker)
 	// but tests the error path in createRegistration
 	handler := types.FuncHandler(func(ctx context.Context, msg types.Message) error { return nil })
-	c := NewConsumer([]string{"invalid:9999"},
+	c := NewConsumer(WithBrokers([]string{"invalid:9999"}),
 		WithConsumerLogger(newTestSlogLogger()),
 		WithConsumerSaramaConfig(sarama.NewConfig()),
 		WithConsumer("group", handler, "topic"),

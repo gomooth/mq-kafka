@@ -22,10 +22,10 @@ func NewEngine(cfg EngineConfig) (mq.IConsumeServer, error) {
 		return nil, errEmptyEngineAddrs
 	}
 
-	opts := []ConsumerOption{}
+	opts := []ConsumerOption{WithBrokers(cfg.Addrs)}
 	if cfg.FailedHandler != nil {
 		opts = append(opts, WithFailedHandler(cfg.FailedHandler))
 	}
 
-	return NewConsumer(cfg.Addrs, opts...), nil
+	return NewConsumer(opts...), nil
 }

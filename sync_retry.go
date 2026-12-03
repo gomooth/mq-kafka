@@ -116,6 +116,12 @@ func (s *syncRetryStrategy) OnMessage(ctx context.Context, session sarama.Consum
 		}
 	}
 
+	// 停机中断（处理中 ctx 取消）：非失败，不安置不提交——消息重投后
+	// 走完整重试链（与内核 SyncStrategy 契约对齐：取消≠失败）
+	if ctx.Err() != nil {
+		return
+	}
+
 	// 重试耗尽：决策段委托共享内核（内核计 OnError/OnDeadLetter，本身不记日志）
 	kafkaMsg := types.NewKafkaMessage(s.consumerGroup, msg.Topic, msg.Value)
 	handled, dlErr := mqretry.HandleExhausted(ctx, s.metrics, s.deadLetter, s.failedHandler, kafkaMsg, lastErr)

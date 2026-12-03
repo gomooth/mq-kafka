@@ -17,6 +17,7 @@ type ConsumerOption func(*consumerConfig)
 
 // consumerConfig 消费者引擎配置（未导出）
 type consumerConfig struct {
+	brokers []string
 	// 基础配置
 	logger       *slog.Logger
 	timeout      time.Duration
@@ -206,5 +207,13 @@ func adaptFailedHandler(fn func(ctx context.Context, consumerGroup string, topic
 	return func(ctx context.Context, msg types.Message, err error) {
 		group, _ := msg.KafkaGroup()
 		fn(ctx, group, msg.Queue, msg.Data, err)
+	}
+}
+
+// WithBrokers 设置 Kafka broker 地址列表（NewConsumer opts-only 形态的
+// 地址注入入口）。
+func WithBrokers(addrs []string) ConsumerOption {
+	return func(c *consumerConfig) {
+		c.brokers = addrs
 	}
 }
