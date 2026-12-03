@@ -9,7 +9,7 @@ import (
 
 	"github.com/IBM/sarama"
 	"github.com/gomooth/framework/retry"
-	"github.com/gomooth/framework/xcode"
+	"github.com/gomooth/mq"
 	"github.com/gomooth/mq-kafka/internal"
 	"github.com/gomooth/mq/engine"
 	"github.com/gomooth/mq/metrics"
@@ -82,13 +82,13 @@ func (e *consumerEngine) Register(dest string, handler types.IHandler, opts ...t
 	defer e.regMu.Unlock()
 
 	if e.State.Load() != engine.Idle {
-		return xerror.NewXCode(xcode.ErrMQConsume, "cannot register after consumer started")
+		return xerror.NewXCode(mq.ErrMQConsume, "cannot register after consumer started")
 	}
 
 	// 解析选项，kafka 必须提供 WithGroup
 	cfg := types.ApplyRegisterOptions(opts)
 	if cfg.Group == "" {
-		return xerror.NewXCode(xcode.ErrMQConsume, "kafka requires WithGroup option")
+		return xerror.NewXCode(mq.ErrMQConsume, "kafka requires WithGroup option")
 	}
 
 	allTopics := append([]string{dest}, cfg.ExtraTopics...)
@@ -172,7 +172,7 @@ func (e *consumerEngine) Start(ctx context.Context) error {
 		if e.State.Load() == engine.Running {
 			return nil
 		}
-		return xerror.NewXCode(xcode.ErrMQConsume, "consumer already closed")
+		return xerror.NewXCode(mq.ErrMQConsume, "consumer already closed")
 	}
 
 	engineCtx, cancel := context.WithCancel(ctx)
@@ -186,7 +186,7 @@ func (e *consumerEngine) Start(ctx context.Context) error {
 	if len(regs) == 0 {
 		cancel()
 		e.State.Store(engine.Idle)
-		return xerror.NewXCode(xcode.ErrMQConsume, "no consumers registered")
+		return xerror.NewXCode(mq.ErrMQConsume, "no consumers registered")
 	}
 
 	for _, reg := range regs {

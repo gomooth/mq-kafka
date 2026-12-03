@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/gomooth/framework/xcode"
+	"github.com/gomooth/mq"
 	"github.com/gomooth/mq-kafka/internal"
 	"github.com/gomooth/xerror"
 	"github.com/redis/go-redis/v9"
@@ -87,7 +87,7 @@ func (s *RedisRetryStore) Schedule(ctx context.Context, item *RetryItem) error {
 		Member: dKey,
 	})
 	if _, err := pipe.Exec(ctx); err != nil {
-		return xerror.WrapWithXCode(err, xcode.ErrMQConsume)
+		return xerror.WrapWithXCode(err, mq.ErrMQConsume)
 	}
 	return nil
 }
@@ -108,7 +108,7 @@ func (s *RedisRetryStore) Fetch(ctx context.Context, now time.Time, limit int) (
 		limit,
 	).StringSlice()
 	if err != nil {
-		return nil, xerror.WrapWithXCode(err, xcode.ErrMQConsume)
+		return nil, xerror.WrapWithXCode(err, mq.ErrMQConsume)
 	}
 
 	if len(keys) == 0 {
@@ -122,7 +122,7 @@ func (s *RedisRetryStore) Fetch(ctx context.Context, now time.Time, limit int) (
 		cmds[i] = pipe.HGetAll(ctx, key)
 	}
 	if _, err := pipe.Exec(ctx); err != nil {
-		return nil, xerror.WrapWithXCode(err, xcode.ErrMQConsume)
+		return nil, xerror.WrapWithXCode(err, mq.ErrMQConsume)
 	}
 
 	var items []*RetryItem
@@ -165,7 +165,7 @@ func (s *RedisRetryStore) Remove(ctx context.Context, item *RetryItem) error {
 	pipe.ZRem(ctx, s.scheduleKey(), dKey)
 	pipe.Del(ctx, dKey)
 	if _, err := pipe.Exec(ctx); err != nil {
-		return xerror.WrapWithXCode(err, xcode.ErrMQConsume)
+		return xerror.WrapWithXCode(err, mq.ErrMQConsume)
 	}
 	return nil
 }
@@ -185,7 +185,7 @@ func (s *RedisRetryStore) Reschedule(ctx context.Context, oldItem, newItem *Retr
 		args...,
 	).Err()
 	if err != nil {
-		return xerror.WrapWithXCode(err, xcode.ErrMQConsume)
+		return xerror.WrapWithXCode(err, mq.ErrMQConsume)
 	}
 	return nil
 }
@@ -195,7 +195,7 @@ func (s *RedisRetryStore) LoadAll(ctx context.Context) ([]*RetryItem, error) {
 	// 获取所有调度 key
 	keys, err := s.client.ZRange(ctx, s.scheduleKey(), 0, -1).Result()
 	if err != nil {
-		return nil, xerror.WrapWithXCode(err, xcode.ErrMQConsume)
+		return nil, xerror.WrapWithXCode(err, mq.ErrMQConsume)
 	}
 
 	if len(keys) == 0 {
@@ -209,7 +209,7 @@ func (s *RedisRetryStore) LoadAll(ctx context.Context) ([]*RetryItem, error) {
 		cmds[i] = pipe.HGetAll(ctx, key)
 	}
 	if _, err := pipe.Exec(ctx); err != nil {
-		return nil, xerror.WrapWithXCode(err, xcode.ErrMQConsume)
+		return nil, xerror.WrapWithXCode(err, mq.ErrMQConsume)
 	}
 
 	var items []*RetryItem

@@ -8,7 +8,7 @@ import (
 
 	"github.com/IBM/sarama"
 	"github.com/gomooth/framework/retry"
-	"github.com/gomooth/framework/xcode"
+	"github.com/gomooth/mq"
 	"github.com/gomooth/mq-kafka/internal"
 	"github.com/gomooth/mq/engine"
 	"github.com/gomooth/mq/metrics"
@@ -66,14 +66,14 @@ func (e *producerEngine) Start(ctx context.Context) error {
 		if e.State.Load() == engine.Running {
 			return nil
 		}
-		return xerror.NewXCode(xcode.ErrMQPublish, "producer already closed")
+		return xerror.NewXCode(mq.ErrMQPublish, "producer already closed")
 	}
 
 	// 初始连接
 	p, err := sarama.NewSyncProducer(e.brokers, e.config)
 	if err != nil {
 		e.State.Store(engine.Idle)
-		return xerror.WrapWithXCode(err, xcode.ErrMQPublish)
+		return xerror.WrapWithXCode(err, mq.ErrMQPublish)
 	}
 
 	e.mu.Lock()
@@ -145,7 +145,7 @@ func (e *producerEngine) Produce(ctx context.Context, topic string, message []by
 
 func (e *producerEngine) ProduceBatch(ctx context.Context, topic string, messages [][]byte, opts ...types.ProduceOption) error {
 	if len(messages) == 0 {
-		return xerror.NewXCode(xcode.ErrMQPublish, "no messages")
+		return xerror.NewXCode(mq.ErrMQPublish, "no messages")
 	}
 
 	produceCfg := types.ApplyProduceOptions(opts)
@@ -177,7 +177,7 @@ func (e *producerEngine) ProduceBatch(ctx context.Context, topic string, message
 
 func (e *producerEngine) send(ctx context.Context, msgs []*sarama.ProducerMessage) error {
 	if err := ctx.Err(); err != nil {
-		return xerror.WrapWithXCode(err, xcode.ErrMQPublish)
+		return xerror.WrapWithXCode(err, mq.ErrMQPublish)
 	}
 
 	e.mu.RLock()
@@ -185,7 +185,7 @@ func (e *producerEngine) send(ctx context.Context, msgs []*sarama.ProducerMessag
 	e.mu.RUnlock()
 
 	if producer == nil {
-		return xerror.NewXCode(xcode.ErrMQPublish, "producer not connected")
+		return xerror.NewXCode(mq.ErrMQPublish, "producer not connected")
 	}
 
 	err := producer.SendMessages(msgs)
@@ -197,7 +197,7 @@ func (e *producerEngine) send(ctx context.Context, msgs []*sarama.ProducerMessag
 		}
 		e.markDisconnected()
 		e.triggerReconnect()
-		return xerror.WrapWithXCode(err, xcode.ErrMQPublish)
+		return xerror.WrapWithXCode(err, mq.ErrMQPublish)
 	}
 
 	// 逐条按各自 topic 计数（混批场景每条消息归属自己的序列）
@@ -276,7 +276,7 @@ func (e *producerEngine) reconnectLoop(ctx context.Context) {
 // healthCheck 健康检查（未导出，仅内部使用）
 func (e *producerEngine) healthCheck(_ context.Context) error {
 	if e.State.Load() != engine.Running {
-		return xerror.NewXCode(xcode.ErrMQPublish, "producer not running")
+		return xerror.NewXCode(mq.ErrMQPublish, "producer not running")
 	}
 	return nil
 }
