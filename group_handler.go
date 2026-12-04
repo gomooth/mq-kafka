@@ -2,8 +2,10 @@ package kafka
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"runtime"
+	"runtime/debug"
 	"time"
 
 	"github.com/IBM/sarama"
@@ -11,6 +13,7 @@ import (
 	"github.com/gomooth/mq/logutil"
 	"github.com/gomooth/mq/metrics"
 	"github.com/gomooth/mq/types"
+	"go.opentelemetry.io/otel/codes"
 )
 
 // groupHandler sarama.ConsumerGroupHandler 适配器（未导出）
@@ -118,14 +121,43 @@ func (g *groupHandler) ConsumeClaim(session sarama.ConsumerGroupSession, claim s
 			}
 			// P8 修复：此处不输出 "message claimed" 调试日志
 
-			// 从消息 headers 提取 trace context，创建消费者 Span
-			ctx, span := startConsumerSpan(session.Context(), msg)
-			g.strategy.OnMessage(ctx, session, msg)
-			span.End()
+			g.processMessage(session, msg)
 		case <-session.Context().Done():
 			return nil
 		}
 	}
+}
+
+// panicBackoff 消息级 panic 后的最小退避（包级变量供测试缩短注入）：
+// 消息不提交由分区重投，防同一条毒消息零延迟回流形成热循环。
+var panicBackoff = time.Second
+
+// processMessage 单条消息处理：span 创建 → strategy.OnMessage → span.End。
+// panic 就地消化（不得上抛：ConsumeClaim 跑在 sarama 分区 goroutine 内，
+// 上抛会杀进程）——span 标记 Error、落 panic 日志（限频防毒消息刷屏）、
+// 最小退避后循环继续；消息不 MarkMessage → 分区重投（at-least-once 保持）。
+// defer 注册序：span.End 先、recover 后（先执行——日志时 span 在录，
+// 链路开启的日志行尾自动带 trace_id）。
+func (g *groupHandler) processMessage(session sarama.ConsumerGroupSession, msg *sarama.ConsumerMessage) {
+	ctx, span := startConsumerSpan(session.Context(), msg)
+	defer span.End()
+	defer func() {
+		if r := recover(); r != nil {
+			span.RecordError(fmt.Errorf("panic: %v", r))
+			span.SetStatus(codes.Error, fmt.Sprintf("panic: %v", r))
+			if logutil.ShouldEmit(fmt.Sprintf("panic:kafka:%s", msg.Topic), 256) {
+				g.logger.ErrorContext(ctx, "kafka consume handler panic",
+					"topic", msg.Topic,
+					"partition", msg.Partition,
+					"offset", msg.Offset,
+					"panic", r,
+					"stack", string(debug.Stack()),
+				)
+			}
+			time.Sleep(panicBackoff)
+		}
+	}()
+	g.strategy.OnMessage(ctx, session, msg)
 }
 
 // Shutdown 通知重试策略排空队列并关闭
