@@ -166,23 +166,29 @@ func (e *asyncRetryEngine) OnShutdown(shutdownCtx context.Context) {
 	// 通知提交策略的等待 goroutine
 	e.strategy.OnShutdown(shutdownCtx)
 
+	select {
+	case <-waitDone(e.wg.Wait, e.logger):
+	case <-shutdownCtx.Done():
+	}
+}
+
+// waitDone 起协程执行 wait 并回传完成信号。wait panic（WaitGroup 复用竞态
+// 等误用形态）被 recover 吞掉留痕后仍关闭通道：defer close 先注册后执行、
+// 单点恰一次，panic 路径下停机等待不悬挂。
+func waitDone(wait func(), logger logutil.Logger) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		defer func() {
 			if r := recover(); r != nil {
-				if e.logger != nil {
-					e.logger.Error("wg.Wait goroutine panic recovered", "panic", r)
+				if logger != nil {
+					logger.Error("wg.Wait goroutine panic recovered", "panic", r)
 				}
 			}
 		}()
-		e.wg.Wait()
-		close(done)
+		wait()
 	}()
-
-	select {
-	case <-done:
-	case <-shutdownCtx.Done():
-	}
+	return done
 }
 
 func (e *asyncRetryEngine) OnMessage(ctx context.Context, session sarama.ConsumerGroupSession, msg *sarama.ConsumerMessage) {

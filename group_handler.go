@@ -135,14 +135,25 @@ var panicBackoff = time.Second
 // processMessage 单条消息处理：span 创建 → strategy.OnMessage → span.End。
 // panic 就地消化（不得上抛：ConsumeClaim 跑在 sarama 分区 goroutine 内，
 // 上抛会杀进程）——span 标记 Error、落 panic 日志（限频防毒消息刷屏）、
-// 最小退避后循环继续；消息不 MarkMessage → 分区重投（at-least-once 保持）。
-// defer 注册序：span.End 先、recover 后（先执行——日志时 span 在录，
-// 链路开启的日志行尾自动带 trace_id）。
+// span.End 后最小退避再继续循环（退避可被停机 ctx 打断；置于 End 后防
+// span 时长被退避灌水）；消息不 MarkMessage → 分区重投（at-least-once
+// 保持）。defer 注册序（执行倒序）：退避 → span.End → recover——日志时
+// span 在录（Injector 注入 trace_id 前提），退避时 span 已 End。
 func (g *groupHandler) processMessage(session sarama.ConsumerGroupSession, msg *sarama.ConsumerMessage) {
 	ctx, span := startConsumerSpan(session.Context(), msg)
+	backoffNeeded := false
+	defer func() {
+		if backoffNeeded {
+			select {
+			case <-ctx.Done():
+			case <-time.After(panicBackoff):
+			}
+		}
+	}()
 	defer span.End()
 	defer func() {
 		if r := recover(); r != nil {
+			backoffNeeded = true
 			span.RecordError(fmt.Errorf("panic: %v", r))
 			span.SetStatus(codes.Error, fmt.Sprintf("panic: %v", r))
 			if logutil.ShouldEmit(fmt.Sprintf("panic:kafka:%s", msg.Topic), 256) {
@@ -154,7 +165,6 @@ func (g *groupHandler) processMessage(session sarama.ConsumerGroupSession, msg *
 					"stack", string(debug.Stack()),
 				)
 			}
-			time.Sleep(panicBackoff)
 		}
 	}()
 	g.strategy.OnMessage(ctx, session, msg)

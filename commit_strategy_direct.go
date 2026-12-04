@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/IBM/sarama"
+	"github.com/gomooth/mq/engine"
 	"github.com/gomooth/mq/logutil"
 )
 
@@ -66,22 +67,16 @@ func (s *directMarkStrategy) OnScheduleFailed(_ context.Context, session sarama.
 	}
 }
 
-// StartWorkers 启动 redisPollLoop worker 协程
+// StartWorkers 启动 redisPollLoop worker 协程（自愈：panic 后退避重启，
+// 停机不重启；WG 计账内聚于引擎自愈内核，调用方 Wait 覆盖退避中的 worker）
 func (s *directMarkStrategy) StartWorkers(ctx context.Context, wg *sync.WaitGroup, processFn func(ctx context.Context, item *RetryItem)) {
-	wg.Add(1)
-	go s.redisPollLoop(ctx, wg, processFn)
+	engine.GoRestart(ctx, wg, s.logger, "kafka-retry-direct", func() {
+		s.redisPollLoop(ctx, processFn)
+	}, nil, nil)
 }
 
 // redisPollLoop Redis 模式的轮询 worker
-func (s *directMarkStrategy) redisPollLoop(ctx context.Context, wg *sync.WaitGroup, processFn func(ctx context.Context, item *RetryItem)) {
-	defer wg.Done()
-	defer func() {
-		if r := recover(); r != nil {
-			if s.logger != nil {
-				s.logger.Error("redisPollLoop panic recovered", "panic", r)
-			}
-		}
-	}()
+func (s *directMarkStrategy) redisPollLoop(ctx context.Context, processFn func(ctx context.Context, item *RetryItem)) {
 
 	const (
 		minInterval   = 200 * time.Millisecond

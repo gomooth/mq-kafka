@@ -699,9 +699,8 @@ func TestAsyncRetry_redisPollLoopContextCancel(t *testing.T) {
 
 	done := make(chan struct{})
 	dms := eng.strategy.(*directMarkStrategy)
-	eng.wg.Add(1)
 	go func() {
-		dms.redisPollLoop(ctx, &eng.wg, eng.processRetry)
+		dms.redisPollLoop(ctx, eng.processRetry)
 		close(done)
 	}()
 
@@ -760,9 +759,8 @@ func TestAsyncRetry_redisPollLoopFetchError(t *testing.T) {
 
 	done := make(chan struct{})
 	dms := eng.strategy.(*directMarkStrategy)
-	eng.wg.Add(1)
 	go func() {
-		dms.redisPollLoop(ctx, &eng.wg, eng.processRetry)
+		dms.redisPollLoop(ctx, eng.processRetry)
 		close(done)
 	}()
 
@@ -1190,4 +1188,36 @@ func TestAsyncRetry_ScheduleFailDeadLetterFailZeroMarks(t *testing.T) {
 	assert.Empty(t, session.marks, "Schedule 失败+安置失败路径不应 MarkMessage")
 	assert.Zero(t, cs.markImmediateCalls.Load(), "不应 MarkImmediate")
 	assert.Zero(t, cs.onScheduleFailedCalls.Load(), "安置失败时不应 OnScheduleFailed")
+}
+
+// TestAsyncRetry_WaitDone_WaitPanicStillSignals 停机等待吞 panic 后仍须发完成
+// 信号：worker 的异步 wg.Add 撞上 OnShutdown 的 wg.Wait 返回窗口时，Wait 自身
+// 会 panic（"sync: WaitGroup is reused before previous Wait has returned"）——
+// 若只 recover 留痕不发信号，OnShutdown 的 select 将挂在无期限 ctx 上（停机悬挂）。
+func TestAsyncRetry_WaitDone_WaitPanicStillSignals(t *testing.T) {
+	var logged atomic.Bool
+	logger := &panicTestLogger{recovered: &logged}
+
+	done := waitDone(func() {
+		panic("sync: WaitGroup is reused before previous Wait has returned")
+	}, logger)
+
+	select {
+	case <-done:
+		// panic 被吞仍收到完成信号——停机收敛
+	case <-time.After(2 * time.Second):
+		t.Fatal("wait panic 被吞后完成信号未发出：停机等待将悬挂")
+	}
+	assert.True(t, logged.Load(), "panic 应经 error 级日志留痕")
+}
+
+// TestAsyncRetry_WaitDone_NormalWaitSignals 正常返回路径完成信号照发。
+func TestAsyncRetry_WaitDone_NormalWaitSignals(t *testing.T) {
+	done := waitDone(func() {}, nil)
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("正常 wait 的完成信号未发出")
+	}
 }

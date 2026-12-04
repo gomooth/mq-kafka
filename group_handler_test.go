@@ -122,3 +122,43 @@ func TestConsumeClaim_HandlerPanicSwallowed(t *testing.T) {
 	assert.Contains(t, buf.String(), "kafka consume handler panic", "应落 panic 日志")
 	assert.Contains(t, buf.String(), "stack", "panic 日志应含堆栈")
 }
+
+func TestConsumeClaim_PanicBackoffInterruptibleOnShutdown(t *testing.T) {
+	orig := panicBackoff
+	panicBackoff = 10 * time.Second // 退避拉长：可中断性才有区分度
+	t.Cleanup(func() { panicBackoff = orig })
+
+	_ = setupKafkaSpanRecorder(t)
+
+	var calls atomic.Int32
+	gh := newGroupHandler("test-group", &groupHandlerConf{
+		Logger:   slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)),
+		MaxRetry: 0,
+		Handler: types.FuncHandler(func(context.Context, types.Message) error {
+			calls.Add(1)
+			panic("handler panic")
+		}),
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	session := &fakeSession{ctx: ctx}
+	claim := &fakeClaim{msgs: make(chan *sarama.ConsumerMessage, 8)}
+
+	claim.msgs <- &sarama.ConsumerMessage{Topic: "panic-topic", Partition: 0, Offset: 1, Value: []byte("m1")}
+	close(claim.msgs)
+
+	// 处理前停机：消息 panic 后进入退避，ctx 已取消应即时退出
+	//（原 time.Sleep 形态会硬睡满 panicBackoff = 10s）
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		cancel()
+	}()
+
+	start := time.Now()
+	require.NotPanics(t, func() {
+		_ = gh.ConsumeClaim(session, claim)
+	})
+	assert.Less(t, time.Since(start), 3*time.Second, "停机后退避应被 ctx 即时打断（不硬睡 10s）")
+	assert.Equal(t, int32(1), calls.Load())
+}
