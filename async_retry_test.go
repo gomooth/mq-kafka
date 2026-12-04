@@ -699,9 +699,8 @@ func TestAsyncRetry_redisPollLoopContextCancel(t *testing.T) {
 
 	done := make(chan struct{})
 	dms := eng.strategy.(*directMarkStrategy)
-	eng.wg.Add(1)
 	go func() {
-		dms.redisPollLoop(ctx, &eng.wg, eng.processRetry)
+		dms.redisPollLoop(ctx, eng.processRetry)
 		close(done)
 	}()
 
@@ -760,9 +759,8 @@ func TestAsyncRetry_redisPollLoopFetchError(t *testing.T) {
 
 	done := make(chan struct{})
 	dms := eng.strategy.(*directMarkStrategy)
-	eng.wg.Add(1)
 	go func() {
-		dms.redisPollLoop(ctx, &eng.wg, eng.processRetry)
+		dms.redisPollLoop(ctx, eng.processRetry)
 		close(done)
 	}()
 

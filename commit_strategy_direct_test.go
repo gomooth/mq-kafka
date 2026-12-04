@@ -274,8 +274,49 @@ type panicTestLogger struct {
 func (l *panicTestLogger) Debug(_ string, _ ...any) {}
 func (l *panicTestLogger) Info(_ string, _ ...any)  {}
 func (l *panicTestLogger) Warn(_ string, _ ...any)  {}
-func (l *panicTestLogger) Error(msg string, _ ...any) {
-	if msg == "redisPollLoop panic recovered" {
-		l.recovered.Store(true)
+func (l *panicTestLogger) Error(_ string, _ ...any) {
+	// 自愈形态：panic 现场与重启决策日志任一到达即视为已留痕
+	l.recovered.Store(true)
+}
+
+// infiniteItemStore 每次 Fetch 都返回一条（驱动 worker 持续处理）。
+type infiniteItemStore struct{}
+
+func (s *infiniteItemStore) Schedule(_ context.Context, _ *RetryItem) error { return nil }
+func (s *infiniteItemStore) Fetch(_ context.Context, _ time.Time, _ int) ([]*RetryItem, error) {
+	return []*RetryItem{{Topic: "t", Partition: 0, Offset: 1, Value: []byte("v")}}, nil
+}
+func (s *infiniteItemStore) Remove(_ context.Context, _ *RetryItem) error    { return nil }
+func (s *infiniteItemStore) Reschedule(_ context.Context, _, _ *RetryItem) error { return nil }
+func (s *infiniteItemStore) LoadAll(_ context.Context) ([]*RetryItem, error) { return nil, nil }
+func (s *infiniteItemStore) Close() error                                    { return nil }
+
+func TestDirectMarkStrategy_StartWorkers_WorkerPanicRestart(t *testing.T) {
+	store := &infiniteItemStore{}
+	strategy := newDirectMarkStrategy(store, nil)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var wg sync.WaitGroup
+	var processCalls atomic.Int32
+	processFn := func(_ context.Context, _ *RetryItem) {
+		if processCalls.Add(1) == 1 {
+			panic("worker panic")
+		}
 	}
+
+	strategy.StartWorkers(ctx, &wg, processFn)
+
+	// 首次 processFn panic：worker 应自愈重启并继续处理（不再静默停摆）
+	start := time.Now()
+	for processCalls.Load() < 2 {
+		if time.Since(start) > 5*time.Second {
+			t.Fatalf("timeout waiting for worker restart, calls: %d", processCalls.Load())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	cancel()
+	wg.Wait()
 }

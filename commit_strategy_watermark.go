@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/IBM/sarama"
+	"github.com/gomooth/mq/engine"
 	"github.com/gomooth/mq/logutil"
 )
 
@@ -50,40 +51,36 @@ func (s *watermarkStrategy) OnScheduleFailed(_ context.Context, session sarama.C
 	commitWatermark(session, item.Topic, item.Partition, s.wmStore)
 }
 
-// StartWorkers 启动水位线 worker 协程
+// StartWorkers 启动水位线 worker 协程（自愈：panic 后退避重启，停机不重启；
+// WG 计账内聚于引擎自愈内核，调用方 Wait 覆盖退避中的 worker）
 func (s *watermarkStrategy) StartWorkers(ctx context.Context, wg *sync.WaitGroup, processFn func(ctx context.Context, item *RetryItem)) {
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		defer func() {
-			if r := recover(); r != nil {
-				if s.logger != nil {
-					s.logger.Error("watermarkWorker panic recovered", "panic", r)
-				}
-			}
-		}()
+	engine.GoRestart(ctx, wg, s.logger, "kafka-retry-watermark", func() {
+		s.watermarkWorker(ctx, processFn)
+	}, nil, nil)
+}
 
-		notifyCh := s.wmStore.Notify()
-		for {
-			items, err := s.wmStore.Fetch(ctx, time.Now(), 1)
-			if ctx.Err() != nil {
-				return
-			}
-			if err != nil {
-				continue
-			}
-			if len(items) > 0 {
-				processFn(ctx, items[0])
-				continue
-			}
-
-			select {
-			case <-notifyCh:
-			case <-ctx.Done():
-				return
-			}
+// watermarkWorker 水位线模式的等待-处理循环。
+func (s *watermarkStrategy) watermarkWorker(ctx context.Context, processFn func(ctx context.Context, item *RetryItem)) {
+	notifyCh := s.wmStore.Notify()
+	for {
+		items, err := s.wmStore.Fetch(ctx, time.Now(), 1)
+		if ctx.Err() != nil {
+			return
 		}
-	}()
+		if err != nil {
+			continue
+		}
+		if len(items) > 0 {
+			processFn(ctx, items[0])
+			continue
+		}
+
+		select {
+		case <-notifyCh:
+		case <-ctx.Done():
+			return
+		}
+	}
 }
 
 // OnClearSession session 结束时：重置所有跟踪的 partition
