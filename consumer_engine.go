@@ -190,13 +190,13 @@ func (e *consumerEngine) Start(ctx context.Context) error {
 	}
 
 	for _, reg := range regs {
-		e.WG.Add(1)
 		r := reg
 		// 消费循环自愈：消息级 panic 已在 processMessage 就地消化（退避
 		// 重投）；此处兜底循环体自身（订阅/重连路径）panic——GoRestart
-		// 退避重启同一注册闭包，不重复注册（先例 mq-redis/mq-httpsqs 的 SafeGoRestart）
+		// 退避重启同一注册闭包，不重复注册（先例 mq-redis/mq-httpsqs 的
+		// SafeGoRestart）；WG 计账内聚于内核每轮 Add/Done，引擎侧不手工
+		// 计账——否则重启轮收尾 Done 比 Add 多 1，负计数进程级 panic
 		e.SafeGoRestart(engineCtx, fmt.Sprintf("consume-%s", r.group), func() {
-			defer e.WG.Done()
 			e.handle(engineCtx, r.cg, r.topics, r.handler)
 		}, e.config.panicHandler)
 	}

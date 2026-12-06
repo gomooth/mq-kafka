@@ -2,6 +2,7 @@ package kafka
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -245,4 +246,84 @@ func TestConsumerEngine_ShutdownCtxTimeout(t *testing.T) {
 	err := c.Shutdown(shutdownCtx)
 	assert.NoError(t, err) // Shutdown always returns nil or firstErr from cg.Close
 	assert.Equal(t, int32(engine.Closed), c.State.Load())
+}
+
+// fakeConsumerGroup sarama.ConsumerGroup 测试替身：Consume 可注入前 N 次
+// panic（循环体级——handle 循环内的订阅调用点，非消息级 handler）；非 panic
+// 轮进入后阻塞至 ctx 取消并返回 ctx.Err()。纯原子无锁：panic 上抛时不持有
+// 任何锁，自愈重启轮复用同一替身不会死锁。
+type fakeConsumerGroup struct {
+	consumeCalls  atomic.Int32 // 进入阻塞 Consume（非 panic 轮）的次数
+	panicConsumeN atomic.Int32 // >0 时前 N 次 Consume panic（循环体 panic 注入，测试专用）
+}
+
+func (f *fakeConsumerGroup) Consume(ctx context.Context, topics []string, handler sarama.ConsumerGroupHandler) error {
+	// 循环体 panic 注入：检查置于任何状态变更之前——panic 上抛时不持锁
+	if n := f.panicConsumeN.Add(-1); n >= 0 {
+		panic("fake consumer group panic: loop body injection")
+	}
+	f.consumeCalls.Add(1)
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (f *fakeConsumerGroup) Errors() <-chan error { return nil }
+
+func (f *fakeConsumerGroup) Close() error { return nil }
+
+func (f *fakeConsumerGroup) Pause(partitions map[string][]int32)  {}
+func (f *fakeConsumerGroup) Resume(partitions map[string][]int32) {}
+func (f *fakeConsumerGroup) PauseAll()                            {}
+func (f *fakeConsumerGroup) ResumeAll()                           {}
+
+// TestConsumeLoopRestartThenShutdownNoNegativeCounter 消费循环体（订阅路径
+// cg.Consume，非消息级 handler）panic 一次 → SafeGoRestart 自愈重启 → 停机 →
+// WG.Wait 收尾不崩溃：引擎侧若在 SafeGoRestart 之外手工 WG 计账，与内核每轮
+// Add/Done（mq/engine runGuarded）叠加会使重启轮收尾 Done 比 Add 多 1——
+// sync: negative WaitGroup counter 进程级 panic。注入缝 = fake 的 Consume
+// 首次调用 panic（handle 循环体内的真实订阅调用点，消息级 handler 不涉及）。
+func TestConsumeLoopRestartThenShutdownNoNegativeCounter(t *testing.T) {
+	c := NewConsumer(WithBrokers([]string{"localhost:9092"}),
+		WithConsumerLogger(newTestSlogLogger()),
+		WithMaxRetry(0),
+	).(*consumerEngine)
+
+	handler := types.FuncHandler(func(ctx context.Context, msg types.Message) error { return nil })
+	gh := newGroupHandler("test-group", &groupHandlerConf{
+		Handler:  handler,
+		MaxRetry: 0,
+	})
+
+	fcg := &fakeConsumerGroup{}
+	// 循环体 panic 注入：仅首轮 Consume panic（一轮 panic → 一轮重启）
+	fcg.panicConsumeN.Store(1)
+
+	c.regMu.Lock()
+	c.registrations = append(c.registrations, consumerRegistration{
+		group:   "test-group",
+		topics:  []string{"test-topic"},
+		handler: gh,
+		cg:      fcg,
+	})
+	c.regMu.Unlock()
+
+	require.NoError(t, c.Start(context.Background()))
+
+	// 等重启轮跑起来：首轮 panic 发生在 Consume 入口，故 consumeCalls≥1 =
+	// 自愈重启轮已越过 panic 点完成重订阅、正阻塞在 Consume 内等 ctx 取消
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if fcg.consumeCalls.Load() >= 1 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	require.GreaterOrEqual(t, fcg.consumeCalls.Load(), int32(1),
+		"自愈重启轮应完成重订阅（首轮循环体 panic 后消费不停摆）")
+
+	// Cancel 停机 → WG.Wait 收尾（Shutdown 内先 cancel 再 Wait）：双计账形态下
+	// 重启轮收尾的第二次 Done 将计数打成负——此处进程崩溃（negative WaitGroup counter）
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, c.Shutdown(shutdownCtx))
 }
