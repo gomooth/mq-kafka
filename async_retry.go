@@ -209,6 +209,11 @@ func (e *asyncRetryEngine) OnMessage(ctx context.Context, session sarama.Consume
 
 	// maxRetry == 0 表示不重试
 	if e.maxRetry == 0 {
+		// 停机中断（ctx 取消）：非失败，不安置不提交——消息重投后
+		// 再走完整处理链（与 sync 形态契约一致：取消不等于失败）
+		if ctx.Err() != nil {
+			return
+		}
 		handled, dlErr := mqretry.HandleExhausted(ctx, e.metrics, e.deadLetter, e.failedHandler, kafkaMsg, err)
 		if !handled {
 			if e.logger != nil {
@@ -218,6 +223,14 @@ func (e *asyncRetryEngine) OnMessage(ctx context.Context, session sarama.Consume
 			return
 		}
 		e.strategy.OnExhausted(ctx, session, &RetryItem{Topic: msg.Topic, Partition: msg.Partition, Offset: msg.Offset})
+		return
+	}
+
+	// 停机中断护栏（安置前置）：ctx 已取消（停机或再均衡）时不安置不
+	// 提交、消息保留重投（取消不等于失败，与 sync 形态契约一致）。护栏
+	// 必须先于 OnEnqueue/OnRetry：否则取消轮的安置指标先触发、消息重投
+	// 后再触发，OnRetry 跨重投重复计数。
+	if ctx.Err() != nil {
 		return
 	}
 
@@ -250,6 +263,11 @@ func (e *asyncRetryEngine) OnMessage(ctx context.Context, session sarama.Consume
 				"topic", msg.Topic, "offset", msg.Offset, "error", storeErr)
 		}
 		// Schedule 失败意味着 pending 未被标记（或已满），无需 RemovePending
+		// 停机中断（ctx 取消，入队失败可为取消本身所致）：非失败，
+		// 不安置不提交——消息重投后再走完整处理链
+		if ctx.Err() != nil {
+			return
+		}
 		handled, dlErr := mqretry.HandleExhausted(ctx, e.metrics, e.deadLetter, e.failedHandler, kafkaMsg, err)
 		if !handled {
 			if e.logger != nil {
@@ -319,6 +337,12 @@ func (e *asyncRetryEngine) processRetry(ctx context.Context, item *RetryItem) {
 				e.logger.Error("reschedule failed", "topic", item.Topic, "offset", item.Offset, "error", rescheduleErr)
 			}
 		}
+		return
+	}
+
+	// 停机中断（处理中 ctx 取消）：非失败，不安置不提交——消息重投后
+	// 再走完整重试链（与 sync 形态契约一致：取消不等于失败）
+	if ctx.Err() != nil {
 		return
 	}
 
