@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gomooth/mq/types"
+	"github.com/IBM/sarama"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -36,6 +37,27 @@ func dialProbe(t *testing.T) {
 		t.Skipf("本地 kafka 不可达，跳过集成用例: %v", err)
 	}
 	_ = probe.Shutdown(ctx)
+}
+
+// ensureTopic 显式预创建主题（broker 关闭 auto.create.topics.enable 时，
+// 向新主题的就绪门投递会被 UNKNOWN_TOPIC 拒——预创建使集成用例不依赖
+// broker 的自动建题策略；已存在视为成功，幂等）。
+func ensureTopic(t *testing.T, topic string) {
+	t.Helper()
+
+	cfg := sarama.NewConfig()
+	cfg.Version = sarama.V2_8_0_0
+	admin, err := sarama.NewClusterAdmin(kafkaBrokerAddrs(), cfg)
+	require.NoError(t, err)
+	defer admin.Close()
+
+	if err := admin.CreateTopic(topic, &sarama.TopicDetail{
+		NumPartitions:     1,
+		ReplicationFactor: 1,
+	}, false); err != nil {
+		// 已存在（TopicAlreadyExists）视为成功
+		require.Contains(t, err.Error(), "already exists", "建题失败应仅为已存在: %v", err)
+	}
 }
 
 // TestIntegration_KafkaExactDelivery 真引擎计数断言：正常消息恰好各投
@@ -74,6 +96,8 @@ func TestIntegration_KafkaExactDelivery(t *testing.T) {
 		types.WithGroup(group),
 	))
 
+	ensureTopic(t, topic)
+
 	ctx := context.Background()
 	require.NoError(t, svr.Start(ctx))
 
@@ -81,12 +105,14 @@ func TestIntegration_KafkaExactDelivery(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, producer.Start(ctx))
 
-	// 就绪门：首条消息触发 topic 自动创建，等它被消费（= 消费组完成
-	// partition 发现与 rebalance——直接发布正式消息会抢在发现窗口前）
-	require.NoError(t, producer.Produce(ctx, topic, []byte("m-0")))
+	// 就绪门：轮投直至首条被消费（= 消费组完成 partition 发现与
+	// rebalance——直接发布正式消息会抢在发现窗口前）。轮投必要性：组
+	// 初始位移取 newest，rebalance 晚于某条落位时该条被跳过——单投在
+	// 慢 rebalance 环境下恒超时（broker 关闭 auto.create 的本机形态实证）
 	deadline := time.Now().Add(60 * time.Second)
 	for normalCalls.Load() < 1 && time.Now().Before(deadline) {
-		time.Sleep(100 * time.Millisecond)
+		require.NoError(t, producer.Produce(ctx, topic, []byte("m-0")))
+		time.Sleep(200 * time.Millisecond)
 	}
 	require.GreaterOrEqual(t, normalCalls.Load(), int32(1), "就绪消息应被消费（消费组就绪）")
 	normalCalls.Store(0)
