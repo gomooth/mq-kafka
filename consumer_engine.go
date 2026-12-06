@@ -194,8 +194,9 @@ func (e *consumerEngine) Start(ctx context.Context) error {
 		// 消费循环自愈：消息级 panic 已在 processMessage 就地消化（退避
 		// 重投）；此处兜底循环体自身（订阅/重连路径）panic——GoRestart
 		// 退避重启同一注册闭包，不重复注册（先例 mq-redis/mq-httpsqs 的
-		// SafeGoRestart）；WG 计账内聚于内核每轮 Add/Done，引擎侧不手工
-		// 计账——否则重启轮收尾 Done 比 Add 多 1，负计数进程级 panic
+		// SafeGoRestart）；WG 计账内聚于内核全生命期计账（spawn Add
+		// 一次/终退 Done 一次），引擎侧不手工计账——否则重启轮收尾
+		// Done 比 Add 多 1，负计数进程级 panic
 		e.SafeGoRestart(engineCtx, fmt.Sprintf("consume-%s", r.group), func() {
 			e.handle(engineCtx, r.cg, r.topics, r.handler)
 		}, e.config.panicHandler)

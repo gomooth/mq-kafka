@@ -278,8 +278,9 @@ func (f *fakeConsumerGroup) ResumeAll()                           {}
 
 // TestConsumeLoopRestartThenShutdownNoNegativeCounter 消费循环体（订阅路径
 // cg.Consume，非消息级 handler）panic 一次 → SafeGoRestart 自愈重启 → 停机 →
-// WG.Wait 收尾不崩溃：引擎侧若在 SafeGoRestart 之外手工 WG 计账，与内核每轮
-// Add/Done（mq/engine runGuarded）叠加会使重启轮收尾 Done 比 Add 多 1——
+// WG.Wait 收尾不崩溃：引擎侧若在 SafeGoRestart 之外手工 WG 计账，与内核计账
+// 叠加失衡会使重启轮收尾 Done 比 Add 多 1（内核计账现为全生命期一次 Add/
+// Done，历史事故形态为每轮 Add/Done）——
 // sync: negative WaitGroup counter 进程级 panic。注入缝 = fake 的 Consume
 // 首次调用 panic（handle 循环体内的真实订阅调用点，消息级 handler 不涉及）。
 func TestConsumeLoopRestartThenShutdownNoNegativeCounter(t *testing.T) {

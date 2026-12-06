@@ -12,12 +12,14 @@ import (
 
 	"github.com/IBM/sarama"
 	"github.com/gomooth/framework/retry"
+	"github.com/gomooth/framework/telemetry"
 	"github.com/gomooth/mq/logutil"
 	"github.com/gomooth/mq/metrics"
 	"github.com/gomooth/mq/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/attribute"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
 
@@ -1188,6 +1190,206 @@ func TestAsyncRetry_ScheduleFailDeadLetterFailZeroMarks(t *testing.T) {
 	assert.Empty(t, session.marks, "Schedule 失败+安置失败路径不应 MarkMessage")
 	assert.Zero(t, cs.markImmediateCalls.Load(), "不应 MarkImmediate")
 	assert.Zero(t, cs.onScheduleFailedCalls.Load(), "安置失败时不应 OnScheduleFailed")
+}
+
+// --- 停机/再均衡取消护栏（安置前 ctx 检查）---
+
+// TestAsyncRetryExhaustedSkippedWhenCtxCancelled maxRetry=0 直耗尽路径：
+// 消息处理失败时 ctx 已取消（停机或再均衡）——取消不等于失败，不应触发
+// 耗尽安置（死信/失败处理器不调）也不应提交 offset，消息保留待重投后
+// 走完整处理链（对齐 sync 形态既有护栏契约）。
+func TestAsyncRetryExhaustedSkippedWhenCtxCancelled(t *testing.T) {
+	handler := types.FuncHandler(func(ctx context.Context, msg types.Message) error {
+		return errors.New("handler boom")
+	})
+	eng := newAsyncRetryEngineWithStore("g1", handler, 0,
+		&retry.ExponentialDelay{Base: time.Millisecond, Max: time.Second},
+		0, 1, nil, nil, nil)
+
+	dl := &testDeadLetterHandler{}
+	eng.deadLetter = dl
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	session := newMockSession()
+	msg := &sarama.ConsumerMessage{
+		Topic: "orders", Partition: 0, Offset: 42, Value: []byte("hello"),
+	}
+
+	eng.OnMessage(ctx, session, msg)
+
+	assert.False(t, dl.called.Load(), "ctx 取消时不应触发死信安置")
+	assert.Empty(t, session.marks, "ctx 取消时不应提交 offset（消息保留重投）")
+}
+
+// TestAsyncRetryScheduleFailSkippedWhenCtxCancelled Schedule 失败降级路径：
+// 入队失败（可为 ctx 取消本身所致）时 ctx 已取消——不应降级为耗尽安置，
+// 也不应提交 offset，消息保留待重投。
+func TestAsyncRetryScheduleFailSkippedWhenCtxCancelled(t *testing.T) {
+	handler := types.FuncHandler(func(ctx context.Context, msg types.Message) error {
+		return errors.New("handler boom")
+	})
+	store := &failScheduleStore{}
+	eng := newAsyncRetryEngineWithStore("g1", handler, 1,
+		&retry.ExponentialDelay{Base: time.Millisecond, Max: time.Second},
+		0, 1, store, nil, nil)
+
+	dl := &testDeadLetterHandler{}
+	eng.deadLetter = dl
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	session := newMockSession()
+	msg := &sarama.ConsumerMessage{
+		Topic: "orders", Partition: 0, Offset: 43, Value: []byte("hello"),
+	}
+
+	eng.OnMessage(ctx, session, msg)
+
+	assert.False(t, dl.called.Load(), "ctx 取消时不应触发死信安置")
+	assert.Empty(t, session.marks, "ctx 取消时不应提交 offset（消息保留重投）")
+}
+
+// ctxErrScheduleStore 入队遇取消 ctx 报错（对齐真实 Redis 形态：写入挂在
+// 取消 ctx 上失败），健康 ctx 入队成功；scheduleOkCalls 记成功入队次数。
+type ctxErrScheduleStore struct {
+	scheduleOkCalls atomic.Int32
+}
+
+func (s *ctxErrScheduleStore) Schedule(ctx context.Context, _ *RetryItem) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	s.scheduleOkCalls.Add(1)
+	return nil
+}
+func (s *ctxErrScheduleStore) Fetch(_ context.Context, _ time.Time, _ int) ([]*RetryItem, error) {
+	return nil, nil
+}
+func (s *ctxErrScheduleStore) Remove(_ context.Context, _ *RetryItem) error        { return nil }
+func (s *ctxErrScheduleStore) Reschedule(_ context.Context, _, _ *RetryItem) error { return nil }
+func (s *ctxErrScheduleStore) LoadAll(_ context.Context) ([]*RetryItem, error)     { return nil, nil }
+func (s *ctxErrScheduleStore) Close() error                                        { return nil }
+
+// TestAsyncRetryScheduleFailCancelledOnRetryCountedOnce 停机取消路径 OnRetry
+// 不跨重投重复计数：取消轮（入队因取消失败→不安置不提交、消息保留重投）
+// 不应先于护栏触发安置指标；重投轮（ctx 健康）入队成功记恰一次。取消轮
+// 先行计数会使同一条消息的同一轮失败计两次，retries 指标失真。
+func TestAsyncRetryScheduleFailCancelledOnRetryCountedOnce(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	telemetry.SetProvider(telemetry.NewProvider(telemetry.WithMeterProvider(
+		sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)),
+	)))
+	t.Cleanup(func() { telemetry.SetProvider(nil) })
+
+	handler := types.FuncHandler(func(ctx context.Context, msg types.Message) error {
+		return errors.New("handler boom")
+	})
+	store := &ctxErrScheduleStore{}
+	eng := newAsyncRetryEngineWithStore("g1", handler, 1,
+		&retry.ExponentialDelay{Base: time.Millisecond, Max: time.Second},
+		0, 1, store, nil, metrics.NewConsumerMetrics("kafka", "g1"))
+
+	dl := &testDeadLetterHandler{}
+	eng.deadLetter = dl
+
+	session := newMockSession()
+	msg := &sarama.ConsumerMessage{
+		Topic: "orders", Partition: 0, Offset: 43, Value: []byte("hello"),
+	}
+
+	// 取消轮：入队失败（可为取消本身所致）→ 不安置不提交、消息保留重投
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	eng.OnMessage(ctx, session, msg)
+
+	assert.Empty(t, session.marks, "取消轮不应提交 offset（消息保留重投）")
+	assert.Zero(t, store.scheduleOkCalls.Load(), "取消轮不应完成入队")
+	assert.False(t, dl.called.Load(), "取消轮不应触发死信安置")
+
+	// 重投轮：ctx 健康 → 入队成功、直接标记提交（健康路径行为不变）
+	eng.OnMessage(context.Background(), session, msg)
+	assert.Len(t, session.marks, 1, "重投轮健康路径应照常提交")
+	assert.Equal(t, int32(1), store.scheduleOkCalls.Load(), "重投轮应完成入队恰一次")
+
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(context.Background(), &rm))
+	assert.Equal(t, int64(1), metricSum(t, rm, "kafka.consumer.retries",
+		map[string]string{"topic": "orders", "group": "g1"}),
+		"取消+重投全程 OnRetry 应恰计一次")
+}
+
+// TestAsyncRetryCancelledSkipsOnEnqueueWatermark 停机取消路径不触发
+// OnEnqueue（watermark 形态仅 trackPartition、无提交语义）：取消轮不
+// 跟踪 partition 也不入队，ClearSession 的 ResetPartition 作用域与跟踪
+// 集合一致（空集零动作）；健康路径的跟踪与重置行为不变（既有
+// TestAsyncRetry_ClearSession_WithWatermarkReset 守护）。
+func TestAsyncRetryCancelledSkipsOnEnqueueWatermark(t *testing.T) {
+	handler := types.FuncHandler(func(ctx context.Context, msg types.Message) error {
+		return errors.New("handler boom")
+	})
+	store := NewMemoryRetryStore()
+	eng := newAsyncRetryEngineWithStore("g1", handler, 1,
+		&retry.ExponentialDelay{Base: time.Millisecond, Max: time.Second},
+		0, 1, store, nil, nil)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	session := newMockSession()
+	msg := &sarama.ConsumerMessage{
+		Topic: "orders", Partition: 0, Offset: 43, Value: []byte("hello"),
+	}
+	eng.OnMessage(ctx, session, msg)
+
+	ws, ok := eng.strategy.(*watermarkStrategy)
+	require.True(t, ok, "MemoryRetryStore 应装配 watermark 策略")
+	ws.tpMu.Lock()
+	tracked := len(ws.trackedParts)
+	ws.tpMu.Unlock()
+	assert.Zero(t, tracked, "取消轮不应跟踪 partition（OnEnqueue 未触发）")
+
+	items, err := store.LoadAll(context.Background())
+	require.NoError(t, err)
+	assert.Empty(t, items, "取消轮不应入队重试项")
+
+	// 空跟踪集合下 ClearSession 幂等（无 ResetPartition 动作也不破坏）
+	assert.NotPanics(t, func() { eng.ClearSession() })
+}
+
+// TestAsyncRetryProcessRetryExhaustedSkippedWhenCtxCancelled 重试轮耗尽路径：
+// 重试项处理失败且已达重试上限时 ctx 已取消——不应触发耗尽安置，也不应
+// 提交 offset，消息保留待重投（worker 侧会话为引擎持有会话）。
+func TestAsyncRetryProcessRetryExhaustedSkippedWhenCtxCancelled(t *testing.T) {
+	handler := types.FuncHandler(func(ctx context.Context, msg types.Message) error {
+		return errors.New("handler boom")
+	})
+	eng := newAsyncRetryEngineWithStore("g1", handler, 1,
+		&retry.ExponentialDelay{Base: time.Millisecond, Max: time.Second},
+		0, 1, nil, nil, nil)
+
+	dl := &testDeadLetterHandler{}
+	eng.deadLetter = dl
+
+	session := newMockSession()
+	eng.sessionMu.Lock()
+	eng.session = session
+	eng.sessionMu.Unlock()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	item := &RetryItem{
+		Topic: "orders", Partition: 0, Offset: 44, Value: []byte("hello"),
+		Attempt: 1, // 已达 maxRetry，走耗尽安置段
+	}
+
+	eng.processRetry(ctx, item)
+
+	assert.False(t, dl.called.Load(), "ctx 取消时不应触发死信安置")
+	assert.Empty(t, session.marks, "ctx 取消时不应提交 offset（消息保留重投）")
 }
 
 // TestAsyncRetry_WaitDone_WaitPanicStillSignals 停机等待吞 panic 后仍须发完成
