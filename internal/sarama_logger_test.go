@@ -11,6 +11,11 @@ import (
 )
 
 func TestInitSaramaLogger_SetsGlobalLogger(t *testing.T) {
+	// 复跑复位：InitSaramaLogger 是 Once 单发 + sarama.Logger 包级全局——
+	// 不复位则 count=2 第二迭代注入被 Once 拒、输出仍写首轮 buf（假红，
+	// 复跑幂等钩子先例 logutil.ResetEmitForTest）
+	ResetSaramaLoggerForTest()
+
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
