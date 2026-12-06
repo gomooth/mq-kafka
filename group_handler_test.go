@@ -1,6 +1,8 @@
 package kafka
 
 import (
+	"github.com/gomooth/mq/logutil"
+
 	"bytes"
 	"context"
 	"log/slog"
@@ -65,6 +67,10 @@ func TestConsumeClaim_HandlerPanicSwallowed(t *testing.T) {
 	orig := panicBackoff
 	panicBackoff = 50 * time.Millisecond
 	t.Cleanup(func() { panicBackoff = orig })
+
+	// panic 日志经 logutil.ShouldEmit 限频（同键步长 256）——不复位则
+	// count=2 第二迭代日志被限、断言空 buf（复跑幂等钩子先例）
+	logutil.ResetEmitForTest()
 
 	recorder := setupKafkaSpanRecorder(t)
 

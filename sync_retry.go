@@ -26,6 +26,7 @@ type syncRetryStrategy struct {
 	handler         types.IHandler
 	maxRetry        int
 	backoff         retry.BackoffStrategy
+	handlerTimeout  time.Duration
 	maxTotalTimeout time.Duration
 	logger          logutil.Logger
 	metrics         *metrics.ConsumerMetrics
@@ -38,6 +39,7 @@ func newSyncRetryStrategy(
 	handler types.IHandler,
 	maxRetry int,
 	backoff retry.BackoffStrategy,
+	handlerTimeout time.Duration,
 	maxTotalTimeout time.Duration,
 	logger logutil.Logger,
 	metrics *metrics.ConsumerMetrics,
@@ -47,6 +49,7 @@ func newSyncRetryStrategy(
 		handler:         handler,
 		maxRetry:        maxRetry,
 		backoff:         backoff,
+		handlerTimeout:  handlerTimeout,
 		maxTotalTimeout: maxTotalTimeout,
 		logger:          logger,
 		metrics:         metrics,
@@ -92,7 +95,15 @@ func (s *syncRetryStrategy) OnMessage(ctx context.Context, session sarama.Consum
 		}
 
 		kafkaMsg := types.NewKafkaMessage(s.consumerGroup, msg.Topic, msg.Value)
-		err := s.handler.Handle(ctx, kafkaMsg)
+		// 单次处理超时（WithHandlerTimeout；0=禁用直传原 ctx）——超时
+		// 错误走既有重试路径，语义与 async 形态一致
+		hctx := ctx
+		var cancel context.CancelFunc
+		if s.handlerTimeout > 0 {
+			hctx, cancel = context.WithTimeout(ctx, s.handlerTimeout)
+			defer cancel()
+		}
+		err := s.handler.Handle(hctx, kafkaMsg)
 		if err == nil {
 			session.MarkMessage(msg, "")
 			if s.metrics != nil {

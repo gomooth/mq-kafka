@@ -76,7 +76,7 @@ consumer := kafka.NewConsumer(append([]kafka.ConsumerOption{kafka.WithBrokers(br
 |------|------|--------|
 | `WithMaxRetry(n)` | 最大重试次数，0=显式不重试 | 3（四引擎统一缺省） |
 | `WithBackoff(b)` | 退避策略 | — |
-| `WithHandlerTimeout(d)` | 单次 handler 超时 | 0（不限） |
+| `WithHandlerTimeout(d)` | 单次 handler 超时（sync/async 两形态均生效） | 0（不限） |
 | `WithRetryMode(mode)` | 重试模式 | `RetryModeSync` |
 | `WithRetryWorkers(n)` | 异步重试 worker 数 | CPU 核数 |
 | `WithRetryStore(store)` | 异步重试存储后端 | MemoryRetryStore |

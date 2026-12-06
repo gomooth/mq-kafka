@@ -88,7 +88,7 @@ func newGroupHandler(cg string, conf *groupHandlerConf) *groupHandler {
 				"maxRetry", conf.MaxRetry, "syncRetryMaxTotalTimeout", conf.SyncRetryMaxTotalTimeout)
 		}
 		s := newSyncRetryStrategy(cg, conf.Handler, conf.MaxRetry, backoff,
-			conf.SyncRetryMaxTotalTimeout, internalLogger, m)
+			conf.HandlerTimeout, conf.SyncRetryMaxTotalTimeout, internalLogger, m)
 		s.SetFailedHandler(failedHandler)
 		s.SetDeadLetterHandler(conf.DeadLetter)
 		strategy = s

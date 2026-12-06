@@ -47,7 +47,7 @@ func TestSyncRetry_Success(t *testing.T) {
 	})
 	strategy := newSyncRetryStrategy("test-group", handler, 3,
 		&retry.ExponentialDelay{Base: time.Millisecond, Max: time.Second},
-		0, nil, nil,
+		0, 0, nil, nil,
 	)
 	session := newMockSession()
 	msg := &sarama.ConsumerMessage{Topic: "test", Partition: 0, Offset: 1, Value: []byte("hello")}
@@ -68,7 +68,7 @@ func TestSyncRetry_RetryThenSuccess(t *testing.T) {
 	})
 	strategy := newSyncRetryStrategy("test-group", handler, 3,
 		&retry.ExponentialDelay{Base: time.Millisecond, Max: time.Second},
-		0, nil, nil,
+		0, 0, nil, nil,
 	)
 	session := newMockSession()
 	msg := &sarama.ConsumerMessage{Topic: "test", Partition: 0, Offset: 1, Value: []byte("hello")}
@@ -84,7 +84,7 @@ func TestSyncRetry_Exhausted(t *testing.T) {
 	})
 	strategy := newSyncRetryStrategy("test-group", handler, 2,
 		&retry.ExponentialDelay{Base: time.Millisecond, Max: time.Second},
-		0, nil, nil,
+		0, 0, nil, nil,
 	)
 	session := newMockSession()
 	msg := &sarama.ConsumerMessage{Topic: "test", Partition: 0, Offset: 1, Value: []byte("hello")}
@@ -101,7 +101,7 @@ func TestSyncRetry_SetFailedHandler(t *testing.T) {
 	})
 	strategy := newSyncRetryStrategy("test-group", handler, 3,
 		&retry.ExponentialDelay{Base: time.Millisecond, Max: time.Second},
-		0, nil, nil,
+		0, 0, nil, nil,
 	)
 
 	strategy.SetFailedHandler(types.FailedHandlerFunc(func(ctx context.Context, msg types.Message, err error) {
@@ -115,7 +115,7 @@ func TestSyncRetry_SetDeadLetterHandler(t *testing.T) {
 	})
 	strategy := newSyncRetryStrategy("test-group", handler, 3,
 		&retry.ExponentialDelay{Base: time.Millisecond, Max: time.Second},
-		0, nil, nil,
+		0, 0, nil, nil,
 	)
 
 	dl := &testDeadLetterHandler{}
@@ -129,7 +129,7 @@ func TestSyncRetry_SetSession(t *testing.T) {
 	})
 	strategy := newSyncRetryStrategy("test-group", handler, 3,
 		&retry.ExponentialDelay{Base: time.Millisecond, Max: time.Second},
-		0, nil, nil,
+		0, 0, nil, nil,
 	)
 	// SetSession is a no-op for sync strategy
 	strategy.SetSession(newMockSession())
@@ -141,7 +141,7 @@ func TestSyncRetry_ClearSession(t *testing.T) {
 	})
 	strategy := newSyncRetryStrategy("test-group", handler, 3,
 		&retry.ExponentialDelay{Base: time.Millisecond, Max: time.Second},
-		0, nil, nil,
+		0, 0, nil, nil,
 	)
 	// ClearSession is a no-op for sync strategy
 	strategy.ClearSession()
@@ -153,7 +153,7 @@ func TestSyncRetry_OnShutdown(t *testing.T) {
 	})
 	strategy := newSyncRetryStrategy("test-group", handler, 3,
 		&retry.ExponentialDelay{Base: time.Millisecond, Max: time.Second},
-		0, nil, nil,
+		0, 0, nil, nil,
 	)
 	// OnShutdown is a no-op for sync strategy
 	strategy.OnShutdown(context.Background())
@@ -165,7 +165,7 @@ func TestSyncRetry_ContextCancelled(t *testing.T) {
 	})
 	strategy := newSyncRetryStrategy("test-group", handler, 10,
 		&retry.ExponentialDelay{Base: time.Millisecond, Max: time.Second},
-		0, nil, nil,
+		0, 0, nil, nil,
 	)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -184,6 +184,7 @@ func TestSyncRetry_TotalTimeoutExceeded(t *testing.T) {
 	})
 	strategy := newSyncRetryStrategy("test-group", handler, 100,
 		&retry.ExponentialDelay{Base: 10 * time.Millisecond, Max: 100 * time.Millisecond},
+		0, // handler timeout
 		100*time.Millisecond, // total timeout
 		nil, nil,
 	)
@@ -202,7 +203,7 @@ func TestSyncRetry_ExhaustedWithDeadLetter(t *testing.T) {
 	dl := &testDeadLetterHandler{}
 	strategy := newSyncRetryStrategy("test-group", handler, 1,
 		&retry.ExponentialDelay{Base: time.Millisecond, Max: time.Second},
-		0, nil, nil,
+		0, 0, nil, nil,
 	)
 	strategy.SetDeadLetterHandler(dl)
 
@@ -222,7 +223,7 @@ func TestSyncRetry_ExhaustedWithDeadLetterFail(t *testing.T) {
 	dl := &failingDeadLetterHandler{}
 	strategy := newSyncRetryStrategy("test-group", handler, 1,
 		&retry.ExponentialDelay{Base: time.Millisecond, Max: time.Second},
-		0, nil, nil,
+		0, 0, nil, nil,
 	)
 	strategy.SetDeadLetterHandler(dl)
 
@@ -244,7 +245,7 @@ func TestSyncRetry_ExhaustedWithFailedHandler(t *testing.T) {
 	})
 	strategy := newSyncRetryStrategy("test-group", handler, 1,
 		&retry.ExponentialDelay{Base: time.Millisecond, Max: time.Second},
-		0, nil, nil,
+		0, 0, nil, nil,
 	)
 	strategy.SetFailedHandler(fh)
 
@@ -266,7 +267,7 @@ func TestSyncRetry_ExhaustedWithLogger(t *testing.T) {
 
 	strategy := newSyncRetryStrategy("test-group", handler, 1,
 		&retry.ExponentialDelay{Base: time.Millisecond, Max: time.Second},
-		0, logger, nil,
+		0, 0, logger, nil,
 	)
 	strategy.SetFailedHandler(DefaultFailedHandlerFunc(logger))
 
@@ -286,7 +287,7 @@ func TestSyncRetry_DeadLetterFailedNotCommitted(t *testing.T) {
 		})
 		strategy := newSyncRetryStrategy("test-group", handler, 1,
 			&retry.ExponentialDelay{Base: time.Millisecond, Max: time.Second},
-			0, nil, nil,
+			0, 0, nil, nil,
 		)
 		strategy.SetDeadLetterHandler(dl)
 		return strategy
@@ -323,7 +324,7 @@ func TestSyncRetry_ExhaustedMetrics(t *testing.T) {
 		})
 		strategy := newSyncRetryStrategy("test-group", handler, 1,
 			&retry.ExponentialDelay{Base: time.Millisecond, Max: time.Second},
-			0, nil, metrics.NewConsumerMetrics("kafka", "test-group"),
+			0, 0, nil, metrics.NewConsumerMetrics("kafka", "test-group"),
 		)
 		if dl != nil {
 			strategy.SetDeadLetterHandler(dl)
@@ -405,7 +406,7 @@ func TestSyncRetry_CancelDuringHandleSkipsSettle(t *testing.T) {
 	})
 	strategy := newSyncRetryStrategy("test-group", handler, 0,
 		&retry.FixedDelay{Wait: time.Millisecond},
-		0, nil, nil,
+		0, 0, nil, nil,
 	)
 	strategy.SetFailedHandler(failedFn)
 
@@ -418,5 +419,59 @@ func TestSyncRetry_CancelDuringHandleSkipsSettle(t *testing.T) {
 	}
 	if len(session.marks) != 0 {
 		t.Errorf("停机中断不得提交 offset，实际 %d 条", len(session.marks))
+	}
+}
+
+// TestSyncRetry_HandlerTimeoutEnforced 单次处理超时（sync 形态接线：
+// WithHandlerTimeout 此前仅 async 生效——sync 分支构造未传）。超时应
+// 打断慢 handler、不提交消息；timeout=0 时禁用（慢而成功的 handler
+// 正常提交——语义不回归）。
+func TestSyncRetry_HandlerTimeoutEnforced(t *testing.T) {
+	interrupted := false
+	handler := types.FuncHandler(func(ctx context.Context, msg types.Message) error {
+		select {
+		case <-time.After(200 * time.Millisecond):
+			return nil // 慢处理「成功」
+		case <-ctx.Done():
+			interrupted = true
+			return ctx.Err() // 超时被打断
+		}
+	})
+	strategy := newSyncRetryStrategy("test-group", handler, 0,
+		&retry.ExponentialDelay{Base: time.Millisecond, Max: time.Second},
+		50*time.Millisecond, 0, nil, nil,
+	)
+	session := newMockSession()
+	msg := &sarama.ConsumerMessage{Topic: "test", Partition: 0, Offset: 1, Value: []byte("hello")}
+
+	start := time.Now()
+	strategy.OnMessage(context.Background(), session, msg)
+	elapsed := time.Since(start)
+
+	// 超时生效判据：单次 handler 被打断（非全睡）——超时错误走既有
+	// 重试/耗尽路径（耗尽且已安置=提交，是 at-least-once 契约语义）
+	if !interrupted {
+		t.Fatal("handler 应被单次超时打断（ctx.Done），实际全睡完成")
+	}
+	if elapsed >= 150*time.Millisecond {
+		t.Errorf("超时应快速返回（~50ms），耗时 %v", elapsed)
+	}
+}
+
+func TestSyncRetry_HandlerTimeoutZeroDisables(t *testing.T) {
+	handler := types.FuncHandler(func(ctx context.Context, msg types.Message) error {
+		time.Sleep(60 * time.Millisecond)
+		return nil
+	})
+	strategy := newSyncRetryStrategy("test-group", handler, 0,
+		&retry.ExponentialDelay{Base: time.Millisecond, Max: time.Second},
+		0, 0, nil, nil,
+	)
+	session := newMockSession()
+	msg := &sarama.ConsumerMessage{Topic: "test", Partition: 0, Offset: 1, Value: []byte("hello")}
+
+	strategy.OnMessage(context.Background(), session, msg)
+	if len(session.marks) != 1 {
+		t.Errorf("timeout=0 时慢而成功的 handler 应正常提交，got %d", len(session.marks))
 	}
 }
